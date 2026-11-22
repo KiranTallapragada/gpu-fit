@@ -33,7 +33,7 @@ gpu-fit = "gpu_fit.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/KiranTallapragada/gpu-fit"
-Calculator = "https://kiran-tallapragada.pages.dev/gpu-fit/"
+Calculator = "https://kirantallapragada.com/gpu-fit/"
 Changelog = "https://github.com/KiranTallapragada/gpu-fit/releases"
 Issues = "https://github.com/KiranTallapragada/gpu-fit/issues"
 

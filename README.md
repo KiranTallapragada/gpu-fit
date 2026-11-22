@@ -2,7 +2,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/gpu-fit)](https://pypi.org/project/gpu-fit/) [![Tests](https://github.com/KiranTallapragada/gpu-fit/actions/workflows/test.yml/badge.svg)](https://github.com/KiranTallapragada/gpu-fit/actions/workflows/test.yml) [![Python](https://img.shields.io/pypi/pyversions/gpu-fit)](https://pypi.org/project/gpu-fit/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**[Try it in your browser →](https://kiran-tallapragada.pages.dev/gpu-fit/)** · no install, the calculation runs in your browser
+**[Try it in your browser →](https://kirantallapragada.com/gpu-fit/)** · no install, the calculation runs in your browser
 
 **Will this LLM fit on this GPU, at this context length, for this many users, and how fast?**
 
