@@ -11,25 +11,31 @@ from gpu_fit.gpus import GPUS
 from gpu_fit.model import load_model
 
 PRESETS = [
+    "Qwen/Qwen3-4B",
     "Qwen/Qwen3-8B",
+    "Qwen/Qwen3-8B-FP8",
     "Qwen/Qwen3-14B",
     "Qwen/Qwen3-32B",
     "Qwen/Qwen3-32B-FP8",
     "Qwen/QwQ-32B",
     "Qwen/Qwen3-30B-A3B",
+    "Qwen/Qwen3-30B-A3B-FP8",
     "Qwen/Qwen3-235B-A22B",
     "Qwen/Qwen2.5-72B-Instruct",
+    "Qwen/Qwen2.5-VL-7B-Instruct",
     "Qwen/Qwen3.8-27B-FP8",
     "Qwen/Qwen3.6-35B-A3B-FP8",
     "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
     "deepseek-ai/DeepSeek-V3",
     "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
+    "mistralai/Devstral-Small-2507",
     "microsoft/phi-4",
     "openai/gpt-oss-20b",
     "openai/gpt-oss-120b",
     # Gated upstream: config and file sizes read from a public copy, shown under the upstream name.
     ("meta-llama/Llama-3.1-8B-Instruct", "unsloth/Llama-3.1-8B-Instruct"),
     ("meta-llama/Llama-3.3-70B-Instruct", "unsloth/Llama-3.3-70B-Instruct"),
+    ("google/gemma-3-4b-it", "unsloth/gemma-3-4b-it"),
     ("google/gemma-3-12b-it", "unsloth/gemma-3-12b-it"),
     ("google/gemma-3-27b-it", "unsloth/gemma-3-27b-it"),
 ]
