@@ -1,0 +1,10 @@
+model	gpu	gpu_mem_mib	vllm	context	max_num_seqs	kv_dtype	weights_gib	kv_pool_gib	kv_tokens	status	free_after_warmup_gib	transient_kept_gib	peak_alloc_gib	torch_growth_gib	sizing
+Qwen/Qwen3-4B	NVIDIA L40S	46068	0.34.0	32768	32	auto	7.56	36.05	250368	ok	36.04	0.73	0.73	0.54	extensible
+Qwen/Qwen3-8B	NVIDIA L40S	46068	0.34.0	32768	32	auto	15.27	27.89	190976	ok	28.33	1.17	1.17	0.55	extensible
+Qwen/Qwen3-8B	NVIDIA L40S	46068	0.34.0	32768	256	auto	15.27	27.76	186880	ok	27.72	1.1	1.1	0.55	extensible
+Qwen/Qwen3-8B	NVIDIA L40S	46068	0.34.0	32768	32	fp8	15.27	27.89		failed					estimate
+Qwen/Qwen3-14B	NVIDIA L40S	46068	0.34.0	32768	32	auto	27.52	15.34	88576	ok	16.06	1.47	1.47	0.64	extensible
+Qwen/Qwen3-14B	NVIDIA L40S	46068	0.34.0	32768	256	auto	27.52	15.22	84992	ok	15.38	1.39	1.39	0.6	extensible
+Qwen/Qwen3-8B-FP8	NVIDIA L40S	46068	0.34.0	32768	32	auto	8.9	34.23	237056	ok	34.68	1.17	1.17	0.53	extensible
+Qwen/Qwen3-30B-A3B-FP8	NVIDIA L40S	46068	0.34.0	32768	32	auto	29.06	14.59	140288	ok	14.21	0.44	0.44	0.39	extensible
+Qwen/Qwen2.5-VL-7B-Instruct	NVIDIA L40S	46068	0.34.0	32768	32	auto	15.67	24.34	384000	ok	27.85	4.21	4.21	0.62	extensible
