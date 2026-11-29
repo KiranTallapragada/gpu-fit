@@ -16,6 +16,11 @@ MLA = {"num_hidden_layers": 61, "num_attention_heads": 128, "num_key_value_heads
 SWA = {"num_hidden_layers": 4, "num_attention_heads": 8, "num_key_value_heads": 4,
        "head_dim": 128, "hidden_size": 1024, "sliding_window": 1024,
        "layer_types": ["sliding_attention", "sliding_attention", "sliding_attention", "full_attention"]}
+# Gemma 3 states its local/global mix as a pattern: every 6th layer is global.
+GEMMA3 = {"text_config": {
+    "num_hidden_layers": 62, "num_attention_heads": 32, "num_key_value_heads": 16,
+    "head_dim": 128, "hidden_size": 5376, "sliding_window": 1024,
+    "sliding_window_pattern": 6, "max_position_embeddings": 131072}, "vision_config": {}}
 
 
 class TestModelSpec(unittest.TestCase):
@@ -45,6 +50,18 @@ class TestModelSpec(unittest.TestCase):
     def test_sliding_window_layers(self):
         s = spec_from_config("swa", SWA, 0)
         self.assertEqual((s.full_attn_layers, s.sliding_layers, s.sliding_window), (1, 3, 1024))
+
+    def test_sliding_window_pattern(self):
+        s = spec_from_config("gemma3", GEMMA3, 0)
+        # layers 6, 12, ... 60 are global: 10 full-attention, 52 sliding
+        self.assertEqual((s.full_attn_layers, s.sliding_layers, s.sliding_window), (10, 52, 1024))
+        self.assertTrue(s.multimodal)
+        self.assertTrue(any("not yet measured" in n for n in s.notes))
+
+    def test_layer_types_win_over_pattern(self):
+        cfg = {**SWA, "sliding_window_pattern": 2}
+        s = spec_from_config("swa", cfg, 0)
+        self.assertEqual((s.full_attn_layers, s.sliding_layers), (1, 3))
 
     def test_weight_bytes_by_dtype(self):
         self.assertEqual(weight_bytes_from_counts({"BF16": 10, "F8_E4M3": 100, "F32": 1}), 124)

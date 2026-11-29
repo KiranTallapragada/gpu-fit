@@ -155,6 +155,12 @@ def spec_from_config(name: str, config: dict, weight_bytes: int) -> ModelSpec:
         full = sum(t == "full_attention" for t in types)
         sliding = sum(t in ("sliding_attention", "sliding_window") for t in types)
         linear = len(types) - full - sliding
+    elif c.get("sliding_window_pattern") and c.get("sliding_window"):
+        # Gemma 3 style: layer i is global when (i + 1) % pattern == 0, the rest are local
+        full = layers // c["sliding_window_pattern"]
+        sliding = layers - full
+        notes.append(f"local/global attention: {full} global and {sliding} sliding-window layers; "
+                     "sizing for this layout is calculated, not yet measured on vLLM")
     elif c.get("full_attention_interval"):
         full = layers // c["full_attention_interval"]
         linear = layers - full

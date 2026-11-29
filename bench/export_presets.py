@@ -27,19 +27,27 @@ PRESETS = [
     "microsoft/phi-4",
     "openai/gpt-oss-20b",
     "openai/gpt-oss-120b",
+    # Gated upstream: config and file sizes read from a public copy, shown under the upstream name.
+    ("meta-llama/Llama-3.1-8B-Instruct", "unsloth/Llama-3.1-8B-Instruct"),
+    ("meta-llama/Llama-3.3-70B-Instruct", "unsloth/Llama-3.3-70B-Instruct"),
+    # Gemma 3 waits until its sliding-window sizing is checked against vLLM's allocator.
 ]
 
 
 def main() -> None:
     models = []
-    for mid in PRESETS:
+    for entry in PRESETS:
+        mid, source = entry if isinstance(entry, tuple) else (entry, entry)
         try:
-            spec = load_model(mid)
+            spec = load_model(source)
         except SystemExit as e:
             print(f"skip {mid}: {e}", file=sys.stderr)
             continue
         d = asdict(spec)
         d.pop("notes", None)
+        d["name"] = mid
+        if source != mid:
+            d["source"] = source  # where the config and file sizes were read from
         models.append(d)
         print(f"ok   {mid}: {spec.weight_bytes / 1024**3:.1f} GiB", file=sys.stderr)
     gpus = [{"name": g.name, "memory_mib": g.memory_mib, "bandwidth_gbs": g.bandwidth_gbs}

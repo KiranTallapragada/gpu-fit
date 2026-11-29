@@ -22,7 +22,7 @@ def main() -> int:
     data = json.load(open(sys.argv[1]))
     cases, expected = [], []
     for m in data["models"]:
-        spec = ModelSpec(**m)
+        spec = ModelSpec(**{k: v for k, v in m.items() if k != "source"})
         for g in data["gpus"]:
             mem = g["memory_mib"] / 1024
             for ctx in CONTEXTS:
@@ -40,7 +40,7 @@ def main() -> int:
 const G = require({json.dumps(sys.argv[2])});
 const data = require({json.dumps(sys.argv[1])});
 const byName = Object.fromEntries(data.models.map(m => [m.name, m]));
-const cases = {json.dumps(cases)};
+const cases = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const out = cases.map(([n, mem, ctx, tp, kvb, seqs, bw, sizing, util]) => {{
   const f = G.estimate(byName[n], mem, ctx, {{tp, kvBytes: kvb, util, maxNumSeqs: seqs, sizing}});
   const sp = G.estimateSpeed(byName[n], bw, ctx, {{tp, kvBytes: kvb, users: seqs}});
@@ -50,7 +50,8 @@ const out = cases.map(([n, mem, ctx, tp, kvb, seqs, bw, sizing, util]) => {{
 }});
 console.log(JSON.stringify(out));
 """
-    got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+    got = json.loads(subprocess.run(["node", "-e", js], input=json.dumps(cases), capture_output=True,
+                                     text=True, check=True).stdout)
     bad = [(c, e, g) for c, e, g in zip(cases, expected, got)
            if e[1:5] != g[1:5] or abs(e[0] - g[0]) > 1e-5 or abs(e[5] - g[5]) > 1e-4 * max(1, e[5])
            or abs(e[6] - g[6]) > 1e-3 * max(1, e[6]) or abs(e[7] - g[7]) > 1e-3 * max(1, e[7])]
