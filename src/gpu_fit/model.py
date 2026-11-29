@@ -160,7 +160,7 @@ def spec_from_config(name: str, config: dict, weight_bytes: int) -> ModelSpec:
         full = layers // c["sliding_window_pattern"]
         sliding = layers - full
         notes.append(f"local/global attention: {full} global and {sliding} sliding-window layers; "
-                     "sizing for this layout is calculated, not yet measured on vLLM")
+                     "sized from vLLM's block allocator, not yet measured on a GPU")
     elif c.get("full_attention_interval"):
         full = layers // c["full_attention_interval"]
         linear = layers - full

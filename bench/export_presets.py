@@ -30,7 +30,8 @@ PRESETS = [
     # Gated upstream: config and file sizes read from a public copy, shown under the upstream name.
     ("meta-llama/Llama-3.1-8B-Instruct", "unsloth/Llama-3.1-8B-Instruct"),
     ("meta-llama/Llama-3.3-70B-Instruct", "unsloth/Llama-3.3-70B-Instruct"),
-    # Gemma 3 waits until its sliding-window sizing is checked against vLLM's allocator.
+    ("google/gemma-3-12b-it", "unsloth/gemma-3-12b-it"),
+    ("google/gemma-3-27b-it", "unsloth/gemma-3-27b-it"),
 ]
 
 

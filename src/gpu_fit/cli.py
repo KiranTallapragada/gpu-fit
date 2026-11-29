@@ -8,8 +8,8 @@ from dataclasses import asdict
 import math
 
 from . import __version__
-from .calc import (EXTENSIBLE_DEFAULT_UTIL, VLLM_DEFAULT_MAX_NUM_SEQS, VLLM_DEFAULT_UTIL, estimate,
-                   estimate_speed, sizing_for)
+from .calc import (EXTENSIBLE_DEFAULT_UTIL, VLLM_DEFAULT_MAX_NUM_SEQS, VLLM_DEFAULT_UTIL,
+                   default_max_num_batched_tokens, estimate, estimate_speed, sizing_for)
 
 DEFAULT_VLLM_VERSION = "0.34"
 from .gpus import GPUS, get_gpu
@@ -58,10 +58,16 @@ def _command(model: str, fit, args, util: float) -> str:
     if args.kv_cache_dtype == "fp8":
         parts.append("--kv-cache-dtype fp8")
     parts.append(f"--max-num-seqs {fit.max_num_seqs}")
+    if args.max_num_batched_tokens:
+        parts.append(f"--max-num-batched-tokens {args.max_num_batched_tokens}")
     if fit.sizing == "estimate" or args.util is not None:
         # Estimate path: always explicit, because vLLM 0.34+ uses 1.0 when the flag is unset.
         parts.append(f"--gpu-memory-utilization {util}")
     return " \\\n  ".join(parts)
+
+
+def _batched(args, gpu_mem: float, gpu_name: str) -> int:
+    return args.max_num_batched_tokens or default_max_num_batched_tokens(gpu_mem, gpu_name)
 
 
 def _seqs(args) -> int:
@@ -91,7 +97,8 @@ def report_one(spec, gpu_name, gpu_mem, args, bandwidth_gbs=0) -> int:
               if args.json else f"\n✗ {msg}.\n")
         return 1
     fit = estimate(spec, gpu_mem, args.context, args.tp, kv_bytes, util, args.overhead_gib,
-                   _seqs(args), sizing_for(args.vllm_version), args.reserve_gib or 0)
+                   _seqs(args), sizing_for(args.vllm_version), args.reserve_gib or 0,
+                   _batched(args, gpu_mem, gpu_name))
     need = args.concurrency or 1
     ok = fit.kv_pool_gib > 0 and fit.concurrent >= need and fit.slots_ok
 
@@ -183,7 +190,7 @@ def report_scan(spec, args) -> int:
                 continue
             fit = estimate(spec, gpu.memory_gib, args.context, tp, kv_bytes, util,
                            args.overhead_gib, _seqs(args), sizing_for(args.vllm_version),
-                           args.reserve_gib or 0)
+                           args.reserve_gib or 0, _batched(args, gpu.memory_gib, gpu.name))
             if fit.kv_pool_gib > 0 and fit.concurrent >= need and fit.slots_ok:
                 results.append((gpu, fit))
                 break
@@ -223,6 +230,9 @@ def main(argv=None) -> int:
     p.add_argument("--concurrency", type=int, help="requests at full context you need at once")
     p.add_argument("--max-num-seqs", type=int,
                    help="vLLM request slots (default: --concurrency, else vLLM's 256)")
+    p.add_argument("--max-num-batched-tokens", type=int,
+                   help="vLLM's tokens per scheduler step (default: vLLM's, by GPU memory). Only"
+                        " sliding-window models depend on it")
     p.add_argument("--kv-cache-dtype", choices=["auto", "fp8"], default="auto")
     p.add_argument("--vllm-version", default=DEFAULT_VLLM_VERSION,
                    help=f"vLLM version to size for (default {DEFAULT_VLLM_VERSION}). 0.34+ sizes the KV"
@@ -244,6 +254,12 @@ def main(argv=None) -> int:
         p.error("--reserve-gib must be a number >= 0")
     if args.util is not None and (not math.isfinite(args.util) or not 0 < args.util <= 1):
         p.error("--util must be greater than 0 and at most 1")
+    if args.max_num_batched_tokens is not None:
+        if args.max_num_batched_tokens <= 0:
+            p.error("--max-num-batched-tokens must be greater than 0")
+        if args.max_num_batched_tokens < _seqs(args):
+            p.error(f"--max-num-batched-tokens must be at least --max-num-seqs ({_seqs(args)});"
+                    " vLLM refuses to start otherwise")
 
     spec = load_model(args.model)
     if args.gpu_mem_gib:

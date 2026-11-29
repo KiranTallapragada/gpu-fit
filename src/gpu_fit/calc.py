@@ -64,6 +64,37 @@ CUDA_CONTEXT_GIB = 0.70
 TRANSIENT_SHARE = 0.55
 
 
+# Sliding-window models (vllm/v1/core/kv_cache_planning.py, kv_cache_interface.py, both 0.31 and
+# 0.34): layers are grouped so every group has the same number of layers (the smaller type's
+# count, padded), all groups share one pool of 16-token blocks, and a sliding layer holds
+# window - 1 + in-flight tokens per request, plus one block. In-flight tokens are
+# max_num_batched_tokens per concurrent batch; async scheduling (on by default) runs two.
+BLOCK_TOKENS = 16
+ASYNC_BATCHES = 2
+
+
+def default_max_num_batched_tokens(gpu_mem_gib: float, gpu_name: str = "") -> int:
+    """vLLM's `vllm serve` default (vllm/engine/arg_utils.py), chosen by the card's memory."""
+    if gpu_mem_gib >= 160:
+        return 16384
+    if gpu_mem_gib >= 70 and "a100" not in gpu_name.lower():
+        return 8192
+    return 2048
+
+
+def _cdiv(a: int, b: int) -> int:
+    return -(-a // b)
+
+
+def sliding_groups(full_layers: int, sliding_layers: int) -> tuple:
+    """(layers per group, full-attention groups, sliding groups), as vLLM groups them."""
+    counts = [n for n in (full_layers, sliding_layers) if n]
+    size = min(counts)
+    if max(counts) < size * 1.5:
+        size = max(counts)
+    return size, _cdiv(full_layers, size), _cdiv(sliding_layers, size)
+
+
 def parse_version(text: str) -> tuple:
     parts = [int(p) for p in text.strip().lstrip("v").split(".")[:2] if p.isdigit()]
     return tuple(parts + [0] * (2 - len(parts)))
@@ -122,6 +153,7 @@ def estimate(
     max_num_seqs: int = VLLM_DEFAULT_MAX_NUM_SEQS,
     sizing: str = "estimate",
     reserve_gib: float = 0.0,
+    max_num_batched_tokens: Optional[int] = None,  # None: vLLM's default for this card
 ) -> Fit:
     if utilization is None:
         utilization = EXTENSIBLE_DEFAULT_UTIL if sizing == "extensible" else VLLM_DEFAULT_UTIL
@@ -159,6 +191,34 @@ def estimate(
         max_one = min(max_one, spec.max_context)
 
     kv_tokens = int(usable / per_token) if per_token else 0
+
+    if spec.sliding_layers and not (spec.hybrid or spec.mla_dim):
+        # vLLM's block allocator: reported tokens = requests at full context x context.
+        batched = max_num_batched_tokens or default_max_num_batched_tokens(gpu_mem_gib)
+        layer_tok = (full_tok or swa_tok) / (spec.full_attn_layers or spec.sliding_layers)
+        size, full_groups, swa_groups = sliding_groups(spec.full_attn_layers, spec.sliding_layers)
+        blocks = int(usable // (size * BLOCK_TOKENS * layer_tok))
+        held = window - 1 + ASYNC_BATCHES * batched  # tokens a sliding layer keeps per request
+
+        def blocks_for(n: int) -> int:
+            return (full_groups * _cdiv(n, BLOCK_TOKENS)
+                    + swa_groups * (_cdiv(min(held, n), BLOCK_TOKENS) + 1))
+
+        concurrent = blocks / blocks_for(context)
+        kv_tokens = int(concurrent * context)
+        if full_groups:
+            # Longest request: above the held span, sliding groups stop growing.
+            cap = swa_groups * (_cdiv(held, BLOCK_TOKENS) + 1)
+            max_one = (blocks - cap) // full_groups * BLOCK_TOKENS
+            if max_one < held:
+                max_one = (blocks - swa_groups) // (full_groups + swa_groups) * BLOCK_TOKENS
+        elif blocks >= swa_groups * (_cdiv(held, BLOCK_TOKENS) + 1):
+            max_one = spec.max_context or context  # every layer plateaus: no length limit
+        else:
+            max_one = (blocks // swa_groups - 1) * BLOCK_TOKENS
+        if spec.max_context:
+            max_one = min(max_one, spec.max_context)
+
     block = spec.hybrid_block_tokens(kv_dtype_bytes, tp)
     return Fit(
         gpu_mem_gib=gpu_mem_gib, tp=tp, budget_gib=budget, weights_gib=weights,

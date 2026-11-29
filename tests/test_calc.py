@@ -1,6 +1,7 @@
 import unittest
 
-from gpu_fit.calc import GIB, estimate, estimate_speed, weight_bytes_read
+from gpu_fit.calc import (GIB, default_max_num_batched_tokens, estimate, estimate_speed,
+                          sliding_groups, weight_bytes_read)
 from gpu_fit.cli import parse_tokens
 from gpu_fit.model import spec_from_config, weight_bytes_from_counts
 
@@ -445,3 +446,54 @@ class TestExtensibleSizing(unittest.TestCase):
         self.assertEqual(c.sizing_for("0.34"), "extensible")
         self.assertEqual(c.sizing_for("v0.35.1"), "extensible")
         self.assertEqual(c.sizing_for("1.0"), "extensible")
+
+
+class TestSlidingWindowAllocator(unittest.TestCase):
+    """vLLM's block allocator for sliding-window models, worked by hand from its source."""
+
+    def fit(self, cfg, blocks, block_bytes, **kw):
+        spec = spec_from_config("m", cfg, 0)
+        mem = (blocks * block_bytes + 0.5) / GIB  # exactly `blocks` blocks after the weights (0)
+        return estimate(spec, mem, 32768, utilization=1.0, overhead_gib=0, **kw)
+
+    def test_vllm_groups_layers_by_the_smaller_type_and_pads(self):
+        self.assertEqual(sliding_groups(10, 52), (10, 1, 6))   # Gemma 3 27B: 8 padding layers
+        self.assertEqual(sliding_groups(12, 12), (12, 1, 1))   # gpt-oss-20b
+        self.assertEqual(sliding_groups(13, 12), (13, 1, 1))   # within 1.5x: pad to the larger
+        self.assertEqual(sliding_groups(0, 40), (40, 0, 1))    # every layer sliding
+
+    def test_batched_token_defaults_follow_vllm_serve(self):
+        self.assertEqual(default_max_num_batched_tokens(45), 2048)
+        self.assertEqual(default_max_num_batched_tokens(79.6, "H100"), 8192)
+        self.assertEqual(default_max_num_batched_tokens(79.6, "A100-80"), 2048)
+        self.assertEqual(default_max_num_batched_tokens(178), 16384)
+
+    def test_gemma3_capacity_matches_vllm_block_maths(self):
+        # One block = 10 layers x 16 tokens x (2 x 16 heads x 128 x 2 bytes) = 1,310,720 bytes.
+        f = self.fit(GEMMA3, 10000, 1310720)
+        # Full group: 32768/16 = 2048 blocks. Six sliding groups hold
+        # 1023 + 2 x 2048 = 5119 tokens: 320 blocks + 1 = 321 each.
+        per_request = 2048 + 6 * 321
+        self.assertAlmostEqual(f.concurrent, 10000 / per_request)
+        self.assertEqual(f.kv_tokens, int(10000 / per_request * 32768))
+        self.assertEqual(f.max_context_one_request, (10000 - 6 * 321) * 16)
+
+    def test_more_tokens_in_flight_hold_more_sliding_memory(self):
+        small = self.fit(GEMMA3, 10000, 1310720, max_num_batched_tokens=2048)
+        large = self.fit(GEMMA3, 10000, 1310720, max_num_batched_tokens=8192)
+        self.assertLess(large.concurrent, small.concurrent)
+
+    def test_short_requests_need_no_window_correction(self):
+        # Below the held span every group grows together: (2 + 1 blocks per group) for 20 blocks.
+        f = self.fit(SWA, 20, 16 * 2048)  # SWA: 3 sliding + 1 full -> one group of 3 each
+        self.assertEqual(sliding_groups(1, 3), (1, 1, 3))
+        self.assertEqual(f.max_context_one_request, (20 - 3) // 4 * 16)
+
+    def test_sliding_only_longest_request(self):
+        cfg = {**SWA, "layer_types": ["sliding_attention"] * 4}  # one group of 4 sliding layers
+        block = 4 * 16 * 2048
+        short = self.fit(cfg, 20, block)   # below the plateau: 20 blocks - 1 spare = 19 x 16
+        self.assertEqual(short.max_context_one_request, 19 * 16)
+        roomy = self.fit(cfg, 400, block)  # plateau of 321 blocks fits: no length limit
+        self.assertEqual(roomy.max_context_one_request, 32768)
+

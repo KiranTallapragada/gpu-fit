@@ -11,7 +11,9 @@ from Hugging Face and works out vLLM's memory budget: weights, runtime overhead,
 many requests fit at full context, and the longest single request. Then it prints the
 `vllm serve` command.
 
-**New in 1.2:** sizes for vLLM 0.34's extensible KV cache by default, calibrated on measured runs
+**New in 1.3:** sliding-window models (Gemma 3, gpt-oss) follow vLLM's block allocator, and Gemma 3's
+local/global layer pattern is read correctly; Llama 3.1/3.3 and Gemma 3 join the calculator.
+**1.2:** sizes for vLLM 0.34's extensible KV cache by default, calibrated on measured runs
 (`--vllm-version 0.33` keeps the earlier rule). **Coming next: gpu-fit 2, "Plan it. Check it. Prove it."**
 `plan` (today's `gpu-fit MODEL`, renamed), `check` (compare a running vLLM server with the plan) and
 `probe` (tokens per second against a healthy baseline), with each finding labelled by the layer it
@@ -69,7 +71,7 @@ A parameters-times-bytes estimate is a good start. Newer architectures change th
 | Grouped-query attention | KV per token depends on KV heads, not attention heads | ✓ |
 | Hybrid (linear attention + full attention, e.g. Qwen3-Next family) | Only full-attention layers grow with context; the rest hold fixed state per request | ✓ |
 | MLA (DeepSeek) | Compact latent KV, but **copied to every** tensor-parallel GPU | ✓ |
-| Sliding window (Gemma, Mistral) | Window layers stop growing past the window | ✓ |
+| Sliding window (Gemma 3, gpt-oss, Mistral) | Window layers stop growing, but vLLM also keeps the tokens in flight and pads uneven layer groups | ✓ follows vLLM's block allocator |
 | FP8 / AWQ / GPTQ checkpoints | Exact weight size from the safetensors metadata | ✓ |
 | Tensor parallel beyond KV heads | KV heads get replicated, not split | ✓ |
 | Hybrid `--max-num-seqs` limit | vLLM refuses to start above the state-slot count | ✓ warns first |
@@ -79,7 +81,8 @@ A parameters-times-bytes estimate is a good start. Newer architectures change th
 
 ```
 gpu-fit MODEL [--gpu L40S | --gpu-mem-gib 48] [--tp 2] [--context 128k]
-              [--concurrency 8] [--max-num-seqs 32] [--kv-cache-dtype fp8] [--util 0.92]
+              [--concurrency 8] [--max-num-seqs 32] [--max-num-batched-tokens 8192]
+              [--kv-cache-dtype fp8] [--util 0.92]
               [--reserve-gib 12] [--overhead-gib 2.0] [--bandwidth-gbs 864] [--json]
 ```
 
@@ -134,6 +137,16 @@ mirrors both:
 KV/token  = 2 × full-attention layers × KV heads per GPU × head dim × dtype bytes
 requests  = KV pool / (context × KV/token + sliding-window KV + recurrent state)
 ```
+
+Sliding-window models follow vLLM's block allocator: layers are grouped so every group has the
+same number of layers (the smaller type's count, or the larger one when it is under 1.5 times the
+smaller, with padding), all groups share one pool of 16-token blocks, and each sliding layer keeps
+`min(window − 1 + 2 × max_num_batched_tokens, context)` tokens per request, rounded up to blocks,
+plus one block (two batches are in flight with async scheduling). vLLM reports capacity as
+requests at full context × context, and gpu-fit does the same for these models. The default
+`max_num_batched_tokens` follows `vllm serve`: 2,048 below 70 GiB of GPU memory, 8,192 from 70 GiB
+(A100 stays at 2,048), 16,384 from 160 GiB. Sliding-window sizing is taken from vLLM's source and
+not yet measured.
 
 ## Speed estimates
 
@@ -244,6 +257,7 @@ measurements improve the calibration; the accuracy section above always says wha
 - [x] Shared-GPU budgeting (`--reserve-gib`)
 - [x] Measured on vLLM 0.34 (extensible KV cache), L40S, 29 Nov 2026
 - [x] 1.2: vLLM 0.34 sizing with `--vllm-version`
+- [x] 1.3: sliding-window models sized like vLLM's block allocator (Gemma 3, gpt-oss)
 - [ ] 2.0: `gpu-fit check` and `gpu-fit probe`, findings labelled by layer (January 2027)
 - [ ] Workload mode: safe concurrency, throughput and cost per 1,000 requests
 - [ ] Speed calibrated against measured vLLM throughput
