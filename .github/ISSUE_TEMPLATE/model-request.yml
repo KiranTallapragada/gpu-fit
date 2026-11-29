@@ -1,0 +1,14 @@
+name: Request a model or GPU
+description: A model or GPU you'd like gpu-fit (and the browser calculator) to cover.
+title: "add: <model or GPU>"
+labels: ["model-request"]
+body:
+  - type: input
+    id: model
+    attributes: { label: Model id or GPU, placeholder: "meta-llama/Llama-4-Scout-17B-16E or NVIDIA B200" }
+    validations: { required: true }
+  - type: textarea
+    id: why
+    attributes:
+      label: What you want to know
+      placeholder: "Will it fit on 2× L40S at 64K context for about 10 users?"

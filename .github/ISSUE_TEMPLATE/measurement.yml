@@ -1,5 +1,5 @@
 name: Share a measurement
-description: What vLLM actually allocated on your GPU. The most useful contribution there is.
+description: Was gpu-fit's estimate right on your GPU? Share what vLLM actually allocated.
 title: "measurement: <model> on <GPU>"
 labels: ["measurement"]
 body:
@@ -22,13 +22,13 @@ body:
     id: flags
     attributes:
       label: vllm serve flags
-      placeholder: --max-model-len 32768 --max-num-seqs 32 --kv-cache-dtype auto --gpu-memory-utilization 0.92
+      placeholder: --max-model-len 32768 --max-num-seqs 32 --kv-cache-dtype auto
     validations: { required: true }
   - type: textarea
     id: log
     attributes:
       label: Lines from the vLLM log
-      description: Model loading memory, available KV cache memory, GPU KV cache size.
+      description: "Model loading took … GiB, GPU KV cache size: … tokens, and on vLLM 0.34+ the 'Memory after warmup: …' line."
       render: text
     validations: { required: true }
   - type: textarea
