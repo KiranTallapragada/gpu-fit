@@ -11,6 +11,12 @@ from Hugging Face and works out vLLM's memory budget: weights, runtime overhead,
 many requests fit at full context, and the longest single request. Then it prints the
 `vllm serve` command.
 
+**Coming next: gpu-fit 2, "Plan it. Check it. Prove it."** `plan` (today's `gpu-fit MODEL`, renamed), `check` (compare a
+running vLLM server with the plan) and `probe` (tokens per second against a healthy baseline), with
+each finding labelled by the layer it belongs to. 1.2 with vLLM 0.34 sizing in December; 2.0 in
+January 2027. [Announcement](https://kirantallapragada.com/2026/11/gpu-fit-2-which-layer-is-failing/) ·
+open an issue with the failure you most want `check` to catch.
+
 **Sharing the GPU with something else?** `--reserve-gib` estimates the `--gpu-memory-utilization`
 that leaves room for the other processes ([details](#sharing-the-gpu-with-something-else)).
 
@@ -170,8 +176,9 @@ Predicted vs what vLLM 0.31 actually allocated on three AWS GPUs across two gene
   overhead is sometimes lower, so those estimates are cautious.
 - **vLLM 0.34 changed this.** On CUDA it now sizes the KV cache from memory actually free
   after warm-up ("extensible KV cache") and uses the whole GPU unless you set
-  `--gpu-memory-utilization` (gpu-fit's suggested commands always set it). gpu-fit hasn't been
-  measured on 0.34 yet, so check the numbers there; measurements on 0.34 are next.
+  `--gpu-memory-utilization` (gpu-fit's suggested commands always set it). gpu-fit 1.1 sizes
+  with the pre-0.34 rule, so on 0.34 it can underestimate what fits. 0.34 was measured on an L40S
+  on 29 Nov 2026 (Qwen3-8B +8.7%, Qwen3-14B +16.7% KV tokens); version-aware sizing ships in 1.2.
 - **Hybrid models have a hard limit on `--max-num-seqs`.** Each request needs one
   recurrent-state slot. Ask for more slots than fit and vLLM refuses to start; gpu-fit
   tells you the limit first (it predicted 156 where vLLM reported 164).
@@ -195,7 +202,9 @@ measurements improve the calibration; the accuracy section above always says wha
 - [x] Browser calculator
 - [x] Decode speed estimate, MoE-aware
 - [x] Shared-GPU budgeting (`--reserve-gib`)
-- [ ] Re-measure on vLLM 0.34 (extensible KV cache)
+- [x] Measured on vLLM 0.34 (extensible KV cache), L40S, 29 Nov 2026
+- [ ] 1.2: vLLM 0.34 sizing with `--vllm-version` (December)
+- [ ] 2.0: `gpu-fit check` and `gpu-fit probe`, findings labelled by layer (January 2027)
 - [ ] Workload mode: safe concurrency, throughput and cost per 1,000 requests
 - [ ] Speed calibrated against measured vLLM throughput
 - [x] Measured on three GPUs across Ampere and Ada (A10G, L4, L40S)
