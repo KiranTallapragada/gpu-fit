@@ -144,9 +144,15 @@ if __name__ == "__main__":
 
 
 class TestReserve(unittest.TestCase):
-    def _args(self, reserve=0.0, util=None):
+    def _args(self, reserve=0.0, util=None, version="0.33"):
         import argparse
-        return argparse.Namespace(reserve_gib=reserve, util=util)
+        return argparse.Namespace(reserve_gib=reserve, util=util, vllm_version=version)
+
+    def test_extensible_default_util_is_one_and_reserve_does_not_cap_it(self):
+        from gpu_fit.cli import resolve_util
+        self.assertEqual(resolve_util(44.99, self._args(version="0.34")), 1.0)
+        self.assertEqual(resolve_util(44.99, self._args(12, version="0.34")), 1.0)
+        self.assertEqual(resolve_util(44.99, self._args(12, 0.6, version="0.34")), 0.6)
 
     def test_default_is_vllm_default(self):
         from gpu_fit.cli import resolve_util
@@ -191,10 +197,18 @@ class TestCliValidationAndCommand(unittest.TestCase):
                 code = e.code
         return code, out.getvalue(), err.getvalue()
 
-    def test_command_always_states_utilization(self):
-        code, out, _ = self._run("Org/Dense", "--gpu", "H100", "--context", "8k")
+    def test_command_always_states_utilization_on_estimate_path(self):
+        code, out, _ = self._run("Org/Dense", "--gpu", "H100", "--context", "8k", "--vllm-version", "0.33")
         self.assertEqual(code, 0)
         self.assertIn("--gpu-memory-utilization 0.92", out)
+
+    def test_extensible_command_omits_utilization_unless_set(self):
+        code, out, _ = self._run("Org/Dense", "--gpu", "H100", "--context", "8k")
+        self.assertEqual(code, 0)
+        self.assertNotIn("--gpu-memory-utilization", out)
+        self.assertIn("extensible sizing", out)
+        code, out, _ = self._run("Org/Dense", "--gpu", "H100", "--context", "8k", "--util", "0.8")
+        self.assertIn("--gpu-memory-utilization 0.8", out)
 
     def test_invalid_reserve_and_util_are_usage_errors(self):
         for argv in (["--reserve-gib", "-1"], ["--reserve-gib", "nan"], ["--reserve-gib", "inf"],
@@ -204,12 +218,17 @@ class TestCliValidationAndCommand(unittest.TestCase):
 
     def test_scan_json_has_util_and_reserve_per_gpu(self):
         import json
-        code, out, _ = self._run("Org/Dense", "--reserve-gib", "10", "--json")
+        code, out, _ = self._run("Org/Dense", "--reserve-gib", "10", "--json", "--vllm-version", "0.33")
         rows = json.loads(out)
         self.assertEqual(code, 0)
         self.assertTrue(all("gpu_memory_utilization" in r and r["reserve_gib"] == 10 for r in rows))
         l4 = [r for r in rows if r["gpu"] == "L4"][0]
         self.assertLess(l4["gpu_memory_utilization"], 0.92)
+        # 0.34+: vLLM measures free memory itself; the reserve shrinks the KV pool instead.
+        code, out, _ = self._run("Org/Dense", "--reserve-gib", "10", "--json")
+        h100 = [r for r in json.loads(out) if r["gpu"] == "H100"][0]
+        self.assertEqual(h100["gpu_memory_utilization"], 1.0)
+        self.assertEqual(h100["sizing"], "extensible")
 
     def test_less_than_one_request_says_vllm_will_not_start(self):
         # 16 GiB of weights on a 22 GiB card at 128K context: under one request fits.
@@ -287,3 +306,54 @@ class TestMeasuredAccuracy(unittest.TestCase):
             fit = estimate(spec, int(r["gpu_mem_mib"]) / 1024, int(r["context"]), max_num_seqs=32)
             err = (fit.kv_tokens - int(r["kv_tokens"])) / int(r["kv_tokens"])
             self.assertLess(abs(err), 0.01, f"{r['gpu']}: {err:+.2%}")
+
+
+class TestExtensibleSizing(unittest.TestCase):
+    """vLLM >= 0.34: kv = min(total*util - used, free - used - margin) - transient."""
+
+    def setUp(self):
+        from gpu_fit import calc
+        self.calc = calc
+        self.spec = spec_from_config("dense", DENSE, 16 * GIB)
+
+    def test_formula_at_default_util(self):
+        c = self.calc
+        f = estimate(self.spec, gpu_mem_gib=80, context=8192, overhead_gib=2.0,
+                     utilization=1.0, sizing="extensible")
+        t = 2.0 * c.TRANSIENT_SHARE
+        used = 16 + 2.0 - t
+        margin = max(c.MARGIN_FLOOR_GIB, c.MARGIN_FRACTION * t)
+        self.assertAlmostEqual(f.kv_pool_gib, 80 - c.CUDA_CONTEXT_GIB - used - margin - t)
+        self.assertAlmostEqual(f.margin_gib, margin)
+        self.assertEqual(f.sizing, "extensible")
+
+    def test_bigger_pool_than_estimate_path(self):
+        old = estimate(self.spec, 80, 8192, overhead_gib=2.0)
+        new = estimate(self.spec, 80, 8192, overhead_gib=2.0, utilization=1.0, sizing="extensible")
+        self.assertGreater(new.kv_pool_gib, old.kv_pool_gib)
+
+    def test_explicit_util_caps_the_instance(self):
+        c = self.calc
+        f = estimate(self.spec, 80, 8192, overhead_gib=2.0, utilization=0.5, sizing="extensible")
+        t = 2.0 * c.TRANSIENT_SHARE
+        self.assertAlmostEqual(f.kv_pool_gib, 80 * 0.5 - (16 + 2.0 - t) - t)
+
+    def test_margin_floor_and_fraction(self):
+        c = self.calc
+        small = estimate(self.spec, 80, 8192, overhead_gib=0.4, utilization=1.0, sizing="extensible")
+        big = estimate(self.spec, 80, 8192, overhead_gib=8.0, utilization=1.0, sizing="extensible")
+        self.assertAlmostEqual(small.margin_gib, c.MARGIN_FLOOR_GIB)
+        self.assertAlmostEqual(big.margin_gib, c.MARGIN_FRACTION * 8.0 * c.TRANSIENT_SHARE)
+
+    def test_reserve_reduces_free_memory(self):
+        a = estimate(self.spec, 80, 8192, overhead_gib=2.0, utilization=1.0, sizing="extensible")
+        b = estimate(self.spec, 80, 8192, overhead_gib=2.0, utilization=1.0, sizing="extensible",
+                     reserve_gib=6)
+        self.assertAlmostEqual(a.kv_pool_gib - b.kv_pool_gib, 6)
+
+    def test_version_mapping(self):
+        c = self.calc
+        self.assertEqual(c.sizing_for("0.33.2"), "estimate")
+        self.assertEqual(c.sizing_for("0.34"), "extensible")
+        self.assertEqual(c.sizing_for("v0.35.1"), "extensible")
+        self.assertEqual(c.sizing_for("1.0"), "extensible")

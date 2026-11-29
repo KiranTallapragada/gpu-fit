@@ -1,8 +1,15 @@
 """The vLLM memory model.
 
-vLLM takes `gpu_memory_utilization` of the card, loads the weights, profiles a forward
-pass (activations, CUDA graphs, non-torch allocations), and gives everything left to the
-KV cache. We reproduce that budget.
+Two sizing paths, matching vLLM:
+
+- estimate (vLLM <= 0.33, and 0.34+ with --no-enable-extensible-kv-cache, --kv-cache-memory or
+  --num-gpu-blocks-override): vLLM takes `gpu_memory_utilization` (default 0.92) of the card,
+  loads the weights, profiles a forward pass (activations, CUDA graphs, non-torch
+  allocations), and gives everything left to the KV cache.
+- extensible (vLLM >= 0.34 on CUDA/ROCm, the default): vLLM sizes the KV cache from the memory
+  actually free after CUDA-graph capture and warmup. It keeps the measured transient peak free
+  plus a margin of max(1 GiB, 0.75 x transient), and gpu_memory_utilization defaults to 1.0
+  (vllm/v1/worker/extensible_kv_cache.py, measure_kv_cache_bytes).
 
 Weights and KV per token come from the model config. Runtime overhead and the hybrid
 padding factor are calibrated against real vLLM runs (bench/results/). More measurements
@@ -35,6 +42,26 @@ BASE_SEQS = 32
 HYBRID_EFFICIENCY = 0.84
 VLLM_DEFAULT_MAX_NUM_SEQS = 256
 
+# Extensible KV cache (vLLM >= 0.34). Margin constants are vLLM's own (CUDA values).
+EXTENSIBLE_MIN_VERSION = (0, 34)
+EXTENSIBLE_DEFAULT_UTIL = 1.0
+MARGIN_FLOOR_GIB = 1.0
+MARGIN_FRACTION = 0.75
+# Memory already in use when vLLM first reads free memory (CUDA context, cuBLAS workspace).
+CUDA_CONTEXT_GIB = 0.45  # provisional until bench/results/*-vllm0.34*.tsv
+# Share of the runtime overhead that is the transient activation peak (freed after warmup but
+# kept free for serving); the rest (CUDA graphs, non-torch) stays allocated.
+TRANSIENT_SHARE = 0.5  # provisional until bench/results/*-vllm0.34*.tsv
+
+
+def parse_version(text: str) -> tuple:
+    parts = [int(p) for p in text.strip().lstrip("v").split(".")[:2] if p.isdigit()]
+    return tuple(parts + [0] * (2 - len(parts)))
+
+
+def sizing_for(version: str) -> str:
+    return "extensible" if parse_version(version) >= EXTENSIBLE_MIN_VERSION else "estimate"
+
 
 def default_overhead(spec: ModelSpec, max_num_seqs: int) -> float:
     if spec.multimodal:
@@ -60,6 +87,8 @@ class Fit:
     max_context_one_request: int
     max_num_seqs: int = VLLM_DEFAULT_MAX_NUM_SEQS
     hybrid_slots: int = 0  # hybrid models: recurrent-state slots vLLM can hold (0 = n/a)
+    sizing: str = "estimate"  # "estimate" (vLLM <= 0.33) or "extensible" (vLLM >= 0.34)
+    margin_gib: float = 0.0   # extensible: headroom vLLM keeps free beyond the transient peak
 
     @property
     def slots_ok(self) -> bool:
@@ -80,11 +109,24 @@ def estimate(
     utilization: float = VLLM_DEFAULT_UTIL,
     overhead_gib: Optional[float] = None,
     max_num_seqs: int = VLLM_DEFAULT_MAX_NUM_SEQS,
+    sizing: str = "estimate",
+    reserve_gib: float = 0.0,
 ) -> Fit:
     overhead = default_overhead(spec, max_num_seqs) if overhead_gib is None else overhead_gib
-    budget = gpu_mem_gib * utilization
     weights = spec.weight_bytes / GIB / tp
-    kv_pool = budget - weights - overhead
+    margin = 0.0
+    if sizing == "extensible":
+        # vLLM: kv = min(requested - used, free_at_start - used - margin) - transient, where
+        # used = weights + persistent overhead and requested = total x gpu_memory_utilization.
+        transient = overhead * TRANSIENT_SHARE
+        used = weights + overhead - transient
+        margin = max(MARGIN_FLOOR_GIB, MARGIN_FRACTION * transient)
+        free_at_start = gpu_mem_gib - CUDA_CONTEXT_GIB - reserve_gib
+        kv_pool = min(gpu_mem_gib * utilization - used, free_at_start - used - margin) - transient
+        budget = weights + overhead + max(kv_pool, 0)
+    else:
+        budget = gpu_mem_gib * utilization
+        kv_pool = budget - weights - overhead
 
     full_tok, swa_tok = spec.kv_bytes_per_token(kv_dtype_bytes, tp)
     usable = max(kv_pool, 0) * GIB * (HYBRID_EFFICIENCY if spec.hybrid else 1.0)
@@ -109,6 +151,7 @@ def estimate(
         overhead_gib=overhead, kv_pool_gib=kv_pool, kv_tokens=kv_tokens,
         context=context, concurrent=concurrent, max_context_one_request=max(max_one, 0),
         max_num_seqs=max_num_seqs, hybrid_slots=kv_tokens // block if block else 0,
+        sizing=sizing, margin_gib=margin,
     )
 
 

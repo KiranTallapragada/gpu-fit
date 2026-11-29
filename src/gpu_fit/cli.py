@@ -8,7 +8,10 @@ from dataclasses import asdict
 import math
 
 from . import __version__
-from .calc import VLLM_DEFAULT_MAX_NUM_SEQS, VLLM_DEFAULT_UTIL, estimate, estimate_speed
+from .calc import (EXTENSIBLE_DEFAULT_UTIL, VLLM_DEFAULT_MAX_NUM_SEQS, VLLM_DEFAULT_UTIL, estimate,
+                   estimate_speed, sizing_for)
+
+DEFAULT_VLLM_VERSION = "0.34"
 from .gpus import GPUS, get_gpu
 from .model import load_model
 
@@ -22,6 +25,10 @@ def resolve_util(gpu_mem: float, args) -> float:
     leaves room for other processes holding that much memory on each GPU. (With estimate-based
     sizing, vLLM <= 0.33, vLLM refuses to start if free memory < total x utilization; the 0.5 GiB
     startup margin is an estimate.)"""
+    if sizing_for(args.vllm_version) == "extensible":
+        # vLLM measures free memory after warmup, so other processes need no utilization cap
+        # unless they allocate after vLLM starts (then pass --util explicitly).
+        return args.util if args.util is not None else EXTENSIBLE_DEFAULT_UTIL
     util = args.util if args.util is not None else VLLM_DEFAULT_UTIL
     if args.reserve_gib:
         room = gpu_mem - args.reserve_gib - STARTUP_MARGIN_GIB
@@ -51,8 +58,9 @@ def _command(model: str, fit, args, util: float) -> str:
     if args.kv_cache_dtype == "fp8":
         parts.append("--kv-cache-dtype fp8")
     parts.append(f"--max-num-seqs {fit.max_num_seqs}")
-    # Always explicit: vLLM 0.34+ uses 1.0 when the flag is unset (extensible KV cache).
-    parts.append(f"--gpu-memory-utilization {util}")
+    if fit.sizing == "estimate" or args.util is not None:
+        # Estimate path: always explicit, because vLLM 0.34+ uses 1.0 when the flag is unset.
+        parts.append(f"--gpu-memory-utilization {util}")
     return " \\\n  ".join(parts)
 
 
@@ -71,7 +79,7 @@ def report_one(spec, gpu_name, gpu_mem, args, bandwidth_gbs=0) -> int:
               if args.json else f"\n✗ {msg}.\n")
         return 1
     fit = estimate(spec, gpu_mem, args.context, args.tp, kv_bytes, util, args.overhead_gib,
-                   _seqs(args))
+                   _seqs(args), sizing_for(args.vllm_version), args.reserve_gib or 0)
     need = args.concurrency or 1
     ok = fit.kv_pool_gib > 0 and fit.concurrent >= need and fit.slots_ok
 
@@ -80,19 +88,20 @@ def report_one(spec, gpu_name, gpu_mem, args, bandwidth_gbs=0) -> int:
                             max(1, min(need, int(fit.concurrent))) if fit.concurrent >= 1 else 1)
         print(json.dumps({"model": spec.name, "gpu": gpu_name, "fits": ok,
                           "gpu_memory_utilization": util, "reserve_gib": args.reserve_gib or 0,
-                          **asdict(fit),
+                          "vllm_version": args.vllm_version, **asdict(fit),
                           "speed": asdict(sp) if sp else None}, indent=2))
         return 0 if ok else 1
 
     print(f"\n{spec.name}  on  {args.tp}× {gpu_name} ({gpu_mem:.1f} GiB each)")
     print(f"context {_fmt_tokens(args.context)} · KV cache {args.kv_cache_dtype}"
-          f" · gpu_memory_utilization {util}"
+          f" · vLLM {args.vllm_version} ({fit.sizing} sizing) · gpu_memory_utilization {util}"
           + (f" (other processes hold {args.reserve_gib:g} GiB per GPU)" if args.reserve_gib else "")
           + "\n")
     rows = [
         ("vLLM budget per GPU", f"{fit.budget_gib:6.1f} GiB"),
         ("  weights", f"{fit.weights_gib:6.1f} GiB"),
         ("  runtime overhead", f"{fit.overhead_gib:6.1f} GiB"),
+        *([("  kept free (vLLM margin)", f"{fit.margin_gib:6.1f} GiB")] if fit.sizing == "extensible" else []),
         ("  left for KV cache", f"{fit.kv_pool_gib:6.1f} GiB"),
         ("KV cache capacity", f"{_fmt_tokens(fit.kv_tokens)} tokens"),
         ("Requests at full context", f"{fit.concurrent:.1f}"),
@@ -135,7 +144,10 @@ def report_one(spec, gpu_name, gpu_mem, args, bandwidth_gbs=0) -> int:
         print(f"\n✗ Fits, but only {fit.concurrent:.1f} requests at {_fmt_tokens(args.context)} tokens"
               f" (you asked for {need}). Try {tips}.")
     else:
-        if args.reserve_gib:
+        if args.reserve_gib and fit.sizing == "extensible":
+            print("\n  note: start the other processes first; vLLM sizes the KV cache from the memory"
+                  " free after its warmup. If they grow after vLLM starts, pass --util to cap vLLM.")
+        elif args.reserve_gib:
             print(f"\n  note: start the other processes first; vLLM requests {util * gpu_mem:.1f} GiB"
                   " per GPU (an estimate that keeps a 0.5 GiB margin). If they grow after vLLM"
                   " starts, raise --reserve-gib.")
@@ -156,7 +168,8 @@ def report_scan(spec, args) -> int:
             if util <= 0:
                 continue
             fit = estimate(spec, gpu.memory_gib, args.context, tp, kv_bytes, util,
-                           args.overhead_gib, _seqs(args))
+                           args.overhead_gib, _seqs(args), sizing_for(args.vllm_version),
+                           args.reserve_gib or 0)
             if fit.kv_pool_gib > 0 and fit.concurrent >= need and fit.slots_ok:
                 results.append((gpu, fit))
                 break
@@ -197,8 +210,13 @@ def main(argv=None) -> int:
     p.add_argument("--max-num-seqs", type=int,
                    help="vLLM request slots (default: --concurrency, else vLLM's 256)")
     p.add_argument("--kv-cache-dtype", choices=["auto", "fp8"], default="auto")
+    p.add_argument("--vllm-version", default=DEFAULT_VLLM_VERSION,
+                   help=f"vLLM version to size for (default {DEFAULT_VLLM_VERSION}). 0.34+ sizes the KV"
+                        " cache from memory free after warmup; 0.33 and earlier use"
+                        " gpu_memory_utilization x memory")
     p.add_argument("--util", type=float,
-                   help=f"gpu_memory_utilization (default {VLLM_DEFAULT_UTIL}, vLLM's default up to 0.33)")
+                   help=f"gpu_memory_utilization (default: {EXTENSIBLE_DEFAULT_UTIL} on vLLM 0.34+,"
+                        f" {VLLM_DEFAULT_UTIL} on 0.33 and earlier)")
     p.add_argument("--reserve-gib", type=float, default=0,
                    help="GiB per GPU already used by other processes (OCR, embeddings, a second"
                         " model); estimates the highest --gpu-memory-utilization that leaves room")
