@@ -11,36 +11,39 @@ from Hugging Face and works out vLLM's memory budget: weights, runtime overhead,
 many requests fit at full context, and the longest single request. Then it prints the
 `vllm serve` command.
 
-**Coming next: gpu-fit 2, "Plan it. Check it. Prove it."** `plan` (today's `gpu-fit MODEL`, renamed), `check` (compare a
-running vLLM server with the plan) and `probe` (tokens per second against a healthy baseline), with
-each finding labelled by the layer it belongs to. 1.2 with vLLM 0.34 sizing in December; 2.0 in
-January 2027. [Announcement](https://kirantallapragada.com/2026/11/gpu-fit-2-which-layer-is-failing/) ·
+**New in 1.2:** sizes for vLLM 0.34's extensible KV cache by default, calibrated on measured runs
+(`--vllm-version 0.33` keeps the earlier rule). **Coming next: gpu-fit 2, "Plan it. Check it. Prove it."**
+`plan` (today's `gpu-fit MODEL`, renamed), `check` (compare a running vLLM server with the plan) and
+`probe` (tokens per second against a healthy baseline), with each finding labelled by the layer it
+belongs to, in January 2027. [Announcement](https://kirantallapragada.com/2026/11/gpu-fit-2-which-layer-is-failing/) ·
 open an issue with the failure you most want `check` to catch.
 
-**Sharing the GPU with something else?** `--reserve-gib` estimates the `--gpu-memory-utilization`
-that leaves room for the other processes ([details](#sharing-the-gpu-with-something-else)).
+**Sharing the GPU with something else?** `--reserve-gib` shows what still fits beside the other
+processes, and on vLLM 0.33 and earlier the `--gpu-memory-utilization` that leaves them room
+([details](#sharing-the-gpu-with-something-else)).
 
 ```
 $ gpu-fit Qwen/Qwen3-32B --context 32k --concurrency 4
 
   GPU          smallest setup    requests at full ctx     KV tokens
-  L4           8× L4                             11.0       361,200
-  L40S         4× L40S                           12.0       394,683
-  A100-80      2× A100-80                        10.3       336,234
-  H100         2× H100                           10.2       333,577
-  H200         1× H200                            8.3       270,751
+  L4           8× L4                             10.9       356,624
+  L40S         4× L40S                           12.9       421,878
+  A100-80      2× A100-80                        11.4       372,777
+  H100         2× H100                           11.3       369,889
+  H200         1× H200                            9.4       308,814
   ...
 ```
 
 ```
 $ gpu-fit deepseek-ai/DeepSeek-V3 --gpu H200 --tp 8 --context 128k
 
-  vLLM budget per GPU             129.2 GiB
+  vLLM budget per GPU             138.6 GiB
     weights                        80.2 GiB
-    runtime overhead                3.0 GiB
-    left for KV cache              46.0 GiB
-  KV cache capacity              702,962 tokens
-  Requests at full context       5.4
+    runtime overhead                2.7 GiB
+    left for KV cache              55.7 GiB
+  Kept free by vLLM (margin)        1.1 GiB
+  KV cache capacity              851,742 tokens
+  Requests at full context       6.5
   Longest single request         163,840 tokens
 
 ✓ Fits. Suggested command:
@@ -48,8 +51,7 @@ $ gpu-fit deepseek-ai/DeepSeek-V3 --gpu H200 --tp 8 --context 128k
   vllm serve deepseek-ai/DeepSeek-V3 \
   --max-model-len 131072 \
   --tensor-parallel-size 8 \
-  --max-num-seqs 256 \
-  --gpu-memory-utilization 0.92
+  --max-num-seqs 256
 ```
 
 ## Install
@@ -95,32 +97,40 @@ is below `total × gpu_memory_utilization`. vLLM 0.34's extensible KV cache skip
 check, but the budget still caps vLLM's memory. Either way, if the other process grows later,
 an out-of-memory error can follow.
 
-Tell gpu-fit how much the other processes need per GPU and it estimates the highest
-`--gpu-memory-utilization` that leaves room for them, and what still fits in what's left:
+Tell gpu-fit how much the other processes need per GPU (`--reserve-gib`) and it works out what
+still fits in what's left. What it suggests depends on the vLLM version:
+
+- **vLLM 0.34 and later (default):** vLLM sizes the KV cache from the memory that is actually free
+  after its warmup, so start the other processes first and leave `--gpu-memory-utilization` unset.
+  If they may grow after vLLM starts, cap vLLM with `--util`, and gpu-fit adds the flag.
+- **vLLM 0.33 and earlier (`--vllm-version 0.33`):** gpu-fit estimates the highest
+  `--gpu-memory-utilization` that leaves room for the other processes, keeping about 0.5 GiB back
+  for vLLM's own CUDA context.
 
 ```
-gpu-fit Qwen/Qwen3-8B --gpu L40S --reserve-gib 12 --context 16k --concurrency 8 --kv-cache-dtype fp8
+gpu-fit Qwen/Qwen3-8B --gpu L40S --reserve-gib 12 --context 16k --concurrency 6 --vllm-version 0.33
 ...
 ✓ Fits. Suggested command:
 
   vllm serve Qwen/Qwen3-8B \
   --max-model-len 16384 \
-  --kv-cache-dtype fp8 \
-  --max-num-seqs 8 \
+  --max-num-seqs 6 \
   --gpu-memory-utilization 0.72
 ```
 
-Start the other processes first, and size `--reserve-gib` for their peak, not their idle use.
-gpu-fit keeps an estimated 0.5 GiB back for vLLM's own CUDA context. Suggested commands always
-state `--gpu-memory-utilization`, because vLLM 0.34 uses the whole GPU when it's left out.
+Size `--reserve-gib` for the other processes' peak, not their idle use.
 
 ## How the maths works
 
-vLLM takes `gpu_memory_utilization` × GPU memory, loads the weights, profiles a forward pass
-(activations, CUDA graphs), and gives the rest to the KV cache. `gpu-fit` mirrors that:
+vLLM 0.33 and earlier take `gpu_memory_utilization` × GPU memory, load the weights, profile a
+forward pass (activations, CUDA graphs), and give the rest to the KV cache. vLLM 0.34 instead
+measures the memory free after warmup and keeps the activation peak plus a margin free. `gpu-fit`
+mirrors both:
 
 ```
-KV pool   = memory × utilization − weights / tp − overhead
+0.33 and earlier:  KV pool = memory × utilization − weights / tp − overhead
+0.34 and later:    KV pool = memory − CUDA context − weights / tp − overhead − margin
+                   margin  = max(1 GiB, 0.75 × activation peak)
 KV/token  = 2 × full-attention layers × KV heads per GPU × head dim × dtype bytes
 requests  = KV pool / (context × KV/token + sliding-window KV + recurrent state)
 ```
@@ -135,6 +145,36 @@ MoE models. Prompt processing is not included. It's a planning estimate: real nu
 hardware are welcome (see CONTRIBUTING.md).
 
 ## Accuracy, measured
+
+gpu-fit sizes for vLLM 0.34 by default (`--vllm-version 0.34`) and keeps the earlier rule for
+vLLM 0.29 to 0.33 (`--vllm-version 0.33`). Both are checked against real runs.
+
+### vLLM 0.34 (extensible KV cache)
+
+Predicted vs what vLLM 0.34.0 reported on an AWS **L40S 48 GB** (g6e), 32K context, measured
+29 Nov 2026. Raw data: [`bench/results/l40s-vllm0.34.0.tsv`](bench/results/l40s-vllm0.34.0.tsv).
+
+| Model | Type | `--max-num-seqs` | KV tokens (vLLM) | KV tokens (gpu-fit) | Error |
+|---|---|---|---|---|---|
+| Qwen/Qwen3-4B | dense | 32 | 250,368 | 250,280 | −0.0% |
+| Qwen/Qwen3-8B | dense | 32 | 190,976 | 189,703 | −0.7% |
+| Qwen/Qwen3-8B | dense | 256 | 186,880 | 185,508 | −0.7% |
+| Qwen/Qwen3-14B | dense | 32 | 88,576 | 88,015 | −0.6% |
+| Qwen/Qwen3-14B | dense | 256 | 84,992 | 83,239 | −2.1% |
+| Qwen/Qwen3-8B-FP8 | dense, FP8 weights | 32 | 237,056 | 236,801 | −0.1% |
+| Qwen/Qwen3-30B-A3B-FP8 | MoE | 32 | 140,288 | 119,246 | −15.0% (cautious) |
+| Qwen/Qwen2.5-VL-7B-Instruct | vision | 32 | 384,000 | 378,734 | −1.4% (provisional, one run) |
+
+- Accuracy is judged on KV tokens. In that file the `kv_pool_gib` column holds vLLM's preliminary
+  KV figure, not the final allocation (fixed in `bench/measure.sh` for future runs).
+- **Dense models:** at or below what vLLM reported, within 2.1%. The constants (CUDA context
+  0.70 GiB, 0.0024 GiB per extra request slot) were fitted to these runs.
+- **Vision models** keep a much larger activation peak free on 0.34; one run so far, so the
+  estimate is deliberately cautious and labelled provisional.
+- **FP8 KV cache on the L40S failed to start** in our runs on both vLLM 0.31 and 0.34 (it worked
+  on L4 and A10G); gpu-fit says so when you ask for it on an L40S.
+
+### vLLM 0.29 to 0.33
 
 Predicted vs what vLLM 0.31 actually allocated on three AWS GPUs across two generations: **L40S 48 GB**
 (g6e, Ada), **A10G 24 GB** (g5, Ampere) and **L4 24 GB** (g6, Ada). 32K context unless noted,
@@ -174,11 +214,11 @@ Predicted vs what vLLM 0.31 actually allocated on three AWS GPUs across two gene
   Mixture-of-experts, hybrid and vision models use fixed values measured on the L40S. A bit more is
   added per `--max-num-seqs` slot. Override it with `--overhead-gib`. With an FP8 KV cache, vLLM's
   overhead is sometimes lower, so those estimates are cautious.
-- **vLLM 0.34 changed this.** On CUDA it now sizes the KV cache from memory actually free
-  after warm-up ("extensible KV cache") and uses the whole GPU unless you set
-  `--gpu-memory-utilization` (gpu-fit's suggested commands always set it). gpu-fit 1.1 sizes
-  with the pre-0.34 rule, so on 0.34 it can underestimate what fits. 0.34 was measured on an L40S
-  on 29 Nov 2026 (Qwen3-8B +8.7%, Qwen3-14B +16.7% KV tokens); version-aware sizing ships in 1.2.
+- **vLLM 0.34 changed this.** On CUDA it sizes the KV cache from memory actually free after
+  warm-up ("extensible KV cache") and uses the whole GPU unless you set `--gpu-memory-utilization`.
+  On the same L40S that is 8.7% (Qwen3-8B) to 16.7% (Qwen3-14B) more KV tokens than 0.31. gpu-fit
+  1.2 sizes for 0.34 by default; pass `--vllm-version 0.33` for older servers, and its suggested
+  command then sets `--gpu-memory-utilization` explicitly.
 - **Hybrid models have a hard limit on `--max-num-seqs`.** Each request needs one
   recurrent-state slot. Ask for more slots than fit and vLLM refuses to start; gpu-fit
   tells you the limit first (it predicted 156 where vLLM reported 164).
@@ -203,7 +243,7 @@ measurements improve the calibration; the accuracy section above always says wha
 - [x] Decode speed estimate, MoE-aware
 - [x] Shared-GPU budgeting (`--reserve-gib`)
 - [x] Measured on vLLM 0.34 (extensible KV cache), L40S, 29 Nov 2026
-- [ ] 1.2: vLLM 0.34 sizing with `--vllm-version` (December)
+- [x] 1.2: vLLM 0.34 sizing with `--vllm-version`
 - [ ] 2.0: `gpu-fit check` and `gpu-fit probe`, findings labelled by layer (January 2027)
 - [ ] Workload mode: safe concurrency, throughput and cost per 1,000 requests
 - [ ] Speed calibrated against measured vLLM throughput

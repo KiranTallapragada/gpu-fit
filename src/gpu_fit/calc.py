@@ -34,8 +34,14 @@ OVERHEAD_DENSE_BASE_GIB = 0.50  # 0.44 fits; +0.06 keeps estimates at or below m
 OVERHEAD_DENSE_PER_1K_HIDDEN_GIB = 0.37
 OVERHEAD_TEXT_GIB = 2.15         # MoE, hybrid and latent-KV text models
 OVERHEAD_MULTIMODAL_GIB = 2.9    # vLLM also profiles the vision encoder
+# vLLM >= 0.34 keeps the vision encoder's profiling peak free for serving: Qwen2.5-VL-7B on an L40S
+# kept 4.2 GiB of transient memory. One run only, so this is set to stay at or below what it
+# reported (bench/results/l40s-vllm0.34.0.tsv); provisional until more vision models are measured.
+OVERHEAD_MULTIMODAL_EXTENSIBLE_GIB = 6.1
 # CUDA-graph capture grows with --max-num-seqs: 256 slots cost ~0.85 GiB more than 32.
 OVERHEAD_PER_SEQ_GIB = 0.0038
+# vLLM >= 0.34: 256 slots cost about 0.55 GiB more than 32 (Qwen3-8B and 14B on an L40S).
+OVERHEAD_PER_SEQ_EXTENSIBLE_GIB = 0.0024
 BASE_SEQS = 32
 # Hybrid models: vLLM pads attention pages to hold recurrent state, so it reports fewer
 # KV tokens than attention-only maths. Measured 0.87 and 0.81 on two Qwen hybrids.
@@ -48,10 +54,14 @@ EXTENSIBLE_DEFAULT_UTIL = 1.0
 MARGIN_FLOOR_GIB = 1.0
 MARGIN_FRACTION = 0.75
 # Memory already in use when vLLM first reads free memory (CUDA context, cuBLAS workspace).
-CUDA_CONTEXT_GIB = 0.45  # provisional until bench/results/*-vllm0.34*.tsv
+# Fitted to vLLM 0.34.0 on an L40S (bench/results/l40s-vllm0.34.0.tsv): with 0.70, the four dense
+# models land 0.0-0.7% below what vLLM reported (0.45 left them 0.3-1.2% above).
+CUDA_CONTEXT_GIB = 0.70
 # Share of the runtime overhead that is the transient activation peak (freed after warmup but
-# kept free for serving); the rest (CUDA graphs, non-torch) stays allocated.
-TRANSIENT_SHARE = 0.5  # provisional until bench/results/*-vllm0.34*.tsv
+# kept free for serving); the rest (CUDA graphs, non-torch) stays allocated. For the dense models
+# measured, vLLM's 1 GiB margin floor applies and this share cancels out of the KV estimate, so
+# it only matters for models with a large transient peak. Measured 0.51-0.63 on dense Qwen3.
+TRANSIENT_SHARE = 0.55
 
 
 def parse_version(text: str) -> tuple:
@@ -63,14 +73,15 @@ def sizing_for(version: str) -> str:
     return "extensible" if parse_version(version) >= EXTENSIBLE_MIN_VERSION else "estimate"
 
 
-def default_overhead(spec: ModelSpec, max_num_seqs: int) -> float:
+def default_overhead(spec: ModelSpec, max_num_seqs: int, sizing: str = "estimate") -> float:
     if spec.multimodal:
-        base = OVERHEAD_MULTIMODAL_GIB
+        base = OVERHEAD_MULTIMODAL_EXTENSIBLE_GIB if sizing == "extensible" else OVERHEAD_MULTIMODAL_GIB
     elif spec.hidden_size and not (spec.moe_experts or spec.hybrid or spec.mla_dim):
         base = OVERHEAD_DENSE_BASE_GIB + OVERHEAD_DENSE_PER_1K_HIDDEN_GIB * spec.hidden_size / 1024
     else:
         base = OVERHEAD_TEXT_GIB
-    return base + OVERHEAD_PER_SEQ_GIB * (max_num_seqs - BASE_SEQS)
+    per_seq = OVERHEAD_PER_SEQ_EXTENSIBLE_GIB if sizing == "extensible" else OVERHEAD_PER_SEQ_GIB
+    return base + per_seq * (max_num_seqs - BASE_SEQS)
 
 
 @dataclass
@@ -106,13 +117,15 @@ def estimate(
     context: int,
     tp: int = 1,
     kv_dtype_bytes: int = 2,
-    utilization: float = VLLM_DEFAULT_UTIL,
+    utilization: Optional[float] = None,  # None: vLLM's default for the sizing path
     overhead_gib: Optional[float] = None,
     max_num_seqs: int = VLLM_DEFAULT_MAX_NUM_SEQS,
     sizing: str = "estimate",
     reserve_gib: float = 0.0,
 ) -> Fit:
-    overhead = default_overhead(spec, max_num_seqs) if overhead_gib is None else overhead_gib
+    if utilization is None:
+        utilization = EXTENSIBLE_DEFAULT_UTIL if sizing == "extensible" else VLLM_DEFAULT_UTIL
+    overhead = default_overhead(spec, max_num_seqs, sizing) if overhead_gib is None else overhead_gib
     weights = spec.weight_bytes / GIB / tp
     margin = 0.0
     if sizing == "extensible":
@@ -123,7 +136,8 @@ def estimate(
         margin = max(MARGIN_FLOOR_GIB, MARGIN_FRACTION * transient)
         free_at_start = gpu_mem_gib - CUDA_CONTEXT_GIB - reserve_gib
         kv_pool = min(gpu_mem_gib * utilization - used, free_at_start - used - margin) - transient
-        budget = weights + overhead + max(kv_pool, 0)
+        # Memory vLLM may use per GPU, independent of whether the weights fit.
+        budget = min(gpu_mem_gib * utilization, free_at_start - margin)
     else:
         budget = gpu_mem_gib * utilization
         kv_pool = budget - weights - overhead

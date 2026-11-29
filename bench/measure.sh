@@ -49,7 +49,10 @@ for model in "$@"; do
     pk=$(echo "$mw" | grep -oE "[0-9.]+ GiB allocated at peak" | grep -oE "[0-9.]+")
     tg=$(echo "$mw" | grep -oE "[0-9.]+ GiB of torch" | grep -oE "[0-9.]+")
     sz=$( [ -n "$mw" ] && echo extensible || echo estimate )
-    [ -z "$k" ] && k=$(echo "$mw" | grep -oE "blocks \([0-9.]+ GiB\)" | grep -oE "[0-9.]+")
+    # On 0.34 the earlier "Available KV cache memory" line is a preliminary figure; the final
+    # allocation is the "N KV cache blocks (S GiB)" in the warmup line, so prefer it when present.
+    kb=$(echo "$mw" | grep -oE "blocks \([0-9.]+ GiB\)" | grep -oE "[0-9.]+")
+    [ -n "$kb" ] && k=$kb
     name="$model"  # full id (org/name), as compare.py expects
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$gpu" "$mem" "$ver" "$CONTEXT" "$MAX_NUM_SEQS" "$kv" \
       "${w:-}" "${k:-}" "${t:-}" "$status" "${f:-}" "${tk:-}" "${pk:-}" "${tg:-}" "$sz" >> "$out"

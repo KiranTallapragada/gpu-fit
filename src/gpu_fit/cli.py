@@ -70,6 +70,18 @@ def _seqs(args) -> int:
     return args.concurrency or VLLM_DEFAULT_MAX_NUM_SEQS
 
 
+def _caveats(spec, gpu_name, args, fit) -> list:
+    """Measured caveats that the arithmetic alone cannot show."""
+    out = []
+    if args.kv_cache_dtype == "fp8" and "L40S" in (gpu_name or ""):
+        out.append("in our runs the FP8 KV cache failed to start on an L40S (vLLM 0.31 and 0.34);"
+                   " it worked on L4 and A10G. Check it on your setup")
+    if fit.sizing == "extensible" and spec.multimodal:
+        out.append("vision models on vLLM 0.34 are calibrated on one measured run (Qwen2.5-VL-7B);"
+                   " treat this estimate as provisional")
+    return out
+
+
 def report_one(spec, gpu_name, gpu_mem, args, bandwidth_gbs=0) -> int:
     kv_bytes = 1 if args.kv_cache_dtype == "fp8" else 2
     util = resolve_util(gpu_mem, args)
@@ -101,8 +113,8 @@ def report_one(spec, gpu_name, gpu_mem, args, bandwidth_gbs=0) -> int:
         ("vLLM budget per GPU", f"{fit.budget_gib:6.1f} GiB"),
         ("  weights", f"{fit.weights_gib:6.1f} GiB"),
         ("  runtime overhead", f"{fit.overhead_gib:6.1f} GiB"),
-        *([("  kept free (vLLM margin)", f"{fit.margin_gib:6.1f} GiB")] if fit.sizing == "extensible" else []),
         ("  left for KV cache", f"{fit.kv_pool_gib:6.1f} GiB"),
+        *([("Kept free by vLLM (margin)", f"{fit.margin_gib:6.1f} GiB")] if fit.sizing == "extensible" else []),
         ("KV cache capacity", f"{_fmt_tokens(fit.kv_tokens)} tokens"),
         ("Requests at full context", f"{fit.concurrent:.1f}"),
         ("Longest single request", f"{_fmt_tokens(fit.max_context_one_request)} tokens"),
@@ -120,6 +132,8 @@ def report_one(spec, gpu_name, gpu_mem, args, bandwidth_gbs=0) -> int:
     for label, value in rows:
         print(f"  {label:<30} {value}")
     for note in spec.notes:
+        print(f"  note: {note}")
+    for note in _caveats(spec, gpu_name, args, fit):
         print(f"  note: {note}")
     if spec.max_context and args.context > spec.max_context:
         print(f"  note: {spec.name} natively supports {spec.max_context:,} tokens; longer contexts"
@@ -219,7 +233,8 @@ def main(argv=None) -> int:
                         f" {VLLM_DEFAULT_UTIL} on 0.33 and earlier)")
     p.add_argument("--reserve-gib", type=float, default=0,
                    help="GiB per GPU already used by other processes (OCR, embeddings, a second"
-                        " model); estimates the highest --gpu-memory-utilization that leaves room")
+                        " model); shows what still fits beside them, and on vLLM 0.33 and earlier the"
+                        " highest --gpu-memory-utilization that leaves room")
     p.add_argument("--overhead-gib", type=float, help="runtime overhead per GPU (default: measured, by model type)")
     p.add_argument("--bandwidth-gbs", type=float, help="GPU memory bandwidth in GB/s (default: from catalog)")
     p.add_argument("--json", action="store_true", help="machine-readable output")

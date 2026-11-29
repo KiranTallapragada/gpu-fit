@@ -308,6 +308,63 @@ class TestMeasuredAccuracy(unittest.TestCase):
             self.assertLess(abs(err), 0.01, f"{r['gpu']}: {err:+.2%}")
 
 
+QWEN3_8B = {"hidden_size": 4096, "num_hidden_layers": 36, "num_attention_heads": 32,
+            "num_key_value_heads": 8, "head_dim": 128, "max_position_embeddings": 40960}
+QWEN3_14B = {"hidden_size": 5120, "num_hidden_layers": 40, "num_attention_heads": 40,
+             "num_key_value_heads": 8, "head_dim": 128, "max_position_embeddings": 40960}
+
+
+class TestMeasuredAccuracy034(unittest.TestCase):
+    """Replays the vLLM 0.34 L40S rows for dense Qwen3 (bench/results/l40s-vllm0.34.0.tsv).
+
+    gpu-fit's rule: never more optimistic than vLLM (at most 0.15% above), and within 3% below.
+    """
+
+    def test_dense_kv_tokens_at_or_below_measured(self):
+        import csv, os
+        path = os.path.join(os.path.dirname(__file__), "..", "bench", "results", "l40s-vllm0.34.0.tsv")
+        configs = {"Qwen/Qwen3-4B": QWEN3_4B, "Qwen/Qwen3-8B": QWEN3_8B, "Qwen/Qwen3-14B": QWEN3_14B}
+        rows = [r for r in csv.DictReader(open(path), delimiter="\t")
+                if r["model"] in configs and r["kv_dtype"] == "auto" and r["status"] == "ok"]
+        self.assertGreaterEqual(len(rows), 5)
+        for r in rows:
+            spec = spec_from_config(r["model"], configs[r["model"]], int(float(r["weights_gib"]) * GIB))
+            fit = estimate(spec, int(r["gpu_mem_mib"]) / 1024, int(r["context"]), utilization=1.0,
+                           max_num_seqs=int(r["max_num_seqs"]), sizing="extensible")
+            err = (fit.kv_tokens - int(r["kv_tokens"])) / int(r["kv_tokens"])
+            label = f"{r['model']} seqs={r['max_num_seqs']}: {err:+.2%}"
+            self.assertLessEqual(err, 0.0015, label)
+            self.assertGreater(err, -0.03, label)
+
+    def test_extensible_overheads_differ_from_estimate_path(self):
+        from gpu_fit import calc
+        mm = spec_from_config("mm", {**DENSE, "vision_config": {}}, 0)
+        self.assertEqual(calc.default_overhead(mm, 32, "extensible"), calc.OVERHEAD_MULTIMODAL_EXTENSIBLE_GIB)
+        self.assertEqual(calc.default_overhead(mm, 32), calc.OVERHEAD_MULTIMODAL_GIB)
+        dense = spec_from_config("d", QWEN3_8B, 0)
+        extra_ext = calc.default_overhead(dense, 256, "extensible") - calc.default_overhead(dense, 32, "extensible")
+        extra_est = calc.default_overhead(dense, 256) - calc.default_overhead(dense, 32)
+        self.assertAlmostEqual(extra_ext, 224 * calc.OVERHEAD_PER_SEQ_EXTENSIBLE_GIB)
+        self.assertLess(extra_ext, extra_est)
+
+
+class TestCaveats(unittest.TestCase):
+    def _args(self, kv="auto"):
+        import argparse
+        return argparse.Namespace(kv_cache_dtype=kv)
+
+    def test_fp8_on_l40s_and_vision_on_034_are_flagged(self):
+        from gpu_fit.cli import _caveats
+        dense = spec_from_config("d", QWEN3_8B, 15 * GIB)
+        mm = spec_from_config("mm", {**DENSE, "vision_config": {}}, 15 * GIB)
+        f_ext = estimate(dense, 44.99, 32768, utilization=1.0, sizing="extensible")
+        self.assertTrue(any("FP8" in n for n in _caveats(dense, "L40S", self._args("fp8"), f_ext)))
+        self.assertFalse(_caveats(dense, "L4", self._args("fp8"), f_ext))
+        f_mm = estimate(mm, 44.99, 32768, utilization=1.0, sizing="extensible")
+        self.assertTrue(any("provisional" in n for n in _caveats(mm, "L40S", self._args(), f_mm)))
+        self.assertFalse(_caveats(mm, "L40S", self._args(), estimate(mm, 44.99, 32768)))
+
+
 class TestExtensibleSizing(unittest.TestCase):
     """vLLM >= 0.34: kv = min(total*util - used, free - used - margin) - transient."""
 
@@ -326,6 +383,20 @@ class TestExtensibleSizing(unittest.TestCase):
         self.assertAlmostEqual(f.kv_pool_gib, 80 - c.CUDA_CONTEXT_GIB - used - margin - t)
         self.assertAlmostEqual(f.margin_gib, margin)
         self.assertEqual(f.sizing, "extensible")
+
+    def test_budget_never_exceeds_the_gpu_when_weights_do_not_fit(self):
+        big = spec_from_config("big", DENSE, 150 * GIB)
+        f = estimate(big, gpu_mem_gib=79.6, context=8192, sizing="extensible")
+        self.assertLess(f.budget_gib, 79.6)
+        self.assertLess(f.kv_pool_gib, 0)
+        self.assertFalse(f.fits)
+
+    def test_default_utilization_follows_sizing(self):
+        f_ext = estimate(self.spec, gpu_mem_gib=80, context=8192, sizing="extensible")
+        f_ext1 = estimate(self.spec, gpu_mem_gib=80, context=8192, sizing="extensible", utilization=1.0)
+        self.assertEqual(f_ext.kv_tokens, f_ext1.kv_tokens)
+        f_est = estimate(self.spec, gpu_mem_gib=80, context=8192)
+        self.assertAlmostEqual(f_est.budget_gib, 80 * 0.92)
 
     def test_bigger_pool_than_estimate_path(self):
         old = estimate(self.spec, 80, 8192, overhead_gib=2.0)
