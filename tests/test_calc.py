@@ -18,6 +18,10 @@ SWA = {"num_hidden_layers": 4, "num_attention_heads": 8, "num_key_value_heads": 
        "head_dim": 128, "hidden_size": 1024, "sliding_window": 1024,
        "layer_types": ["sliding_attention", "sliding_attention", "sliding_attention", "full_attention"]}
 # Gemma 3 states its local/global mix as a pattern: every 6th layer is global.
+LLAMA4 = {"text_config": {
+    "num_hidden_layers": 48, "num_attention_heads": 40, "num_key_value_heads": 8, "head_dim": 128,
+    "hidden_size": 5120, "attention_chunk_size": 8192, "max_position_embeddings": 10485760,
+    "num_local_experts": 16, "num_experts_per_tok": 1, "intermediate_size": 8192}, "vision_config": {}}
 GEMMA3 = {"text_config": {
     "num_hidden_layers": 62, "num_attention_heads": 32, "num_key_value_heads": 16,
     "head_dim": 128, "hidden_size": 5376, "sliding_window": 1024,
@@ -51,6 +55,18 @@ class TestModelSpec(unittest.TestCase):
     def test_sliding_window_layers(self):
         s = spec_from_config("swa", SWA, 0)
         self.assertEqual((s.full_attn_layers, s.sliding_layers, s.sliding_window), (1, 3, 1024))
+
+    def test_chunked_local_attention_sized_as_full_like_vllm_default(self):
+        s = spec_from_config("llama4", LLAMA4, 0)
+        # vLLM promotes chunked layers to full attention while its hybrid allocator is off (default)
+        self.assertEqual((s.full_attn_layers, s.sliding_layers, s.sliding_window), (48, 0, None))
+        self.assertEqual(s.kv_bytes_per_token(2)[0], 2 * 48 * 8 * 128 * 2)
+        self.assertTrue(any("VLLM_ALLOW_CHUNKED_LOCAL_ATTN_WITH_HYBRID_KV_CACHE" in n for n in s.notes))
+        self.assertFalse(any("chunked" in n for n in spec_from_config("dense", DENSE, 0).notes))
+        # the note applies only to all-attention models; sliding-window models keep their own sizing
+        swa = spec_from_config("swa+chunk", {**SWA, "attention_chunk_size": 8192}, 0)
+        self.assertEqual((swa.full_attn_layers, swa.sliding_layers), (1, 3))
+        self.assertFalse(any("chunked" in n for n in swa.notes))
 
     def test_sliding_window_pattern(self):
         s = spec_from_config("gemma3", GEMMA3, 0)

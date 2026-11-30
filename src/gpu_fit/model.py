@@ -172,6 +172,14 @@ def spec_from_config(name: str, config: dict, weight_bytes: int) -> ModelSpec:
     if window and not sliding and c.get("use_sliding_window"):
         sliding, full = full, 0
 
+    if c.get("attention_chunk_size") and not (sliding or linear):
+        # Llama 4 style chunked local attention. vLLM turns its hybrid KV cache manager off for
+        # these models by default and promotes chunked layers to full attention, so every layer
+        # is sized as full attention unless VLLM_ALLOW_CHUNKED_LOCAL_ATTN_WITH_HYBRID_KV_CACHE=1.
+        notes.append(f"chunked local attention ({c['attention_chunk_size']}-token chunks): vLLM sizes "
+                     "every layer as full attention by default, as here; with "
+                     "VLLM_ALLOW_CHUNKED_LOCAL_ATTN_WITH_HYBRID_KV_CACHE=1 it may use less, mainly at long context")
+
     mla = None
     if c.get("kv_lora_rank"):
         mla = c["kv_lora_rank"] + c.get("qk_rope_head_dim", 64)
