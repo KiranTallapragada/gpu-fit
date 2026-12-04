@@ -219,8 +219,11 @@ def report_scan(spec, args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="gpu-fit", description=__doc__)
+SUBCOMMANDS = ("plan", "check", "probe")
+
+
+def add_plan_args(p: argparse.ArgumentParser) -> None:
+    """The arguments of `gpu-fit plan` (and of the bare `gpu-fit MODEL` alias)."""
     p.add_argument("model", help="Hugging Face id (org/name) or a local model folder")
     p.add_argument("--gpu", help="GPU name, e.g. L40S, H100, A100-80. Omit to compare all.")
     p.add_argument("--gpu-mem-gib", type=float, help="Custom GPU memory instead of --gpu")
@@ -248,18 +251,20 @@ def main(argv=None) -> int:
     p.add_argument("--overhead-gib", type=float, help="runtime overhead per GPU (default: measured, by model type)")
     p.add_argument("--bandwidth-gbs", type=float, help="GPU memory bandwidth in GB/s (default: from catalog)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
-    p.add_argument("--version", action="version", version=f"gpu-fit {__version__}")
-    args = p.parse_args(argv)
+
+
+def run_plan(args, parser: argparse.ArgumentParser) -> int:
+    """`gpu-fit plan`: size a model against a GPU (or compare all GPUs). vLLM is not contacted."""
     if args.reserve_gib is None or not math.isfinite(args.reserve_gib) or args.reserve_gib < 0:
-        p.error("--reserve-gib must be a number >= 0")
+        parser.error("--reserve-gib must be a number >= 0")
     if args.util is not None and (not math.isfinite(args.util) or not 0 < args.util <= 1):
-        p.error("--util must be greater than 0 and at most 1")
+        parser.error("--util must be greater than 0 and at most 1")
     if args.max_num_batched_tokens is not None:
         if args.max_num_batched_tokens <= 0:
-            p.error("--max-num-batched-tokens must be greater than 0")
+            parser.error("--max-num-batched-tokens must be greater than 0")
         if args.max_num_batched_tokens < _seqs(args):
-            p.error(f"--max-num-batched-tokens must be at least --max-num-seqs ({_seqs(args)});"
-                    " vLLM refuses to start otherwise")
+            parser.error(f"--max-num-batched-tokens must be at least --max-num-seqs ({_seqs(args)});"
+                         " vLLM refuses to start otherwise")
 
     spec = load_model(args.model)
     if args.gpu_mem_gib:
@@ -268,6 +273,62 @@ def main(argv=None) -> int:
         gpu = get_gpu(args.gpu)
         return report_one(spec, gpu.name, gpu.memory_gib, args, args.bandwidth_gbs or gpu.bandwidth_gbs)
     return report_scan(spec, args)
+
+
+_ROADMAP_URL = "https://kirantallapragada.com/2026/11/gpu-fit-2-which-layer-is-failing/"
+
+
+def run_check(args, parser: argparse.ArgumentParser) -> int:
+    """`gpu-fit check`: compare a running vLLM server against the plan."""
+    print("gpu-fit check reads a running vLLM server and compares it against the plan, naming the"
+          f" layer where they diverge. Arriving in gpu-fit 2.0 — {_ROADMAP_URL}", file=sys.stderr)
+    return 2
+
+
+def run_probe(args, parser: argparse.ArgumentParser) -> int:
+    """`gpu-fit probe`: measure tokens/sec against a healthy baseline."""
+    print("gpu-fit probe measures a running server's tokens/sec against a healthy baseline and flags"
+          f" a silent slowdown. Arriving in gpu-fit 2.0 — {_ROADMAP_URL}", file=sys.stderr)
+    return 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="gpu-fit", description=__doc__)
+    p.add_argument("--version", action="version", version=f"gpu-fit {__version__}")
+    sub = p.add_subparsers(dest="command", metavar="{plan,check,probe}")
+
+    plan = sub.add_parser("plan", help="size a model against a GPU (no server needed) [default]",
+                          description=__doc__)
+    # `--version` also lives on plan so the bare `gpu-fit MODEL --version` alias (and the
+    # `--ver` abbreviation) keep working, matching the pre-subcommand CLI.
+    plan.add_argument("--version", action="version", version=f"gpu-fit {__version__}")
+    add_plan_args(plan)
+    plan.set_defaults(_run=run_plan)
+
+    check = sub.add_parser("check", help="compare a running vLLM server with the plan (gpu-fit 2.0)")
+    check.add_argument("--url", help="base URL of the running vLLM server, e.g. http://localhost:8000")
+    check.set_defaults(_run=run_check)
+
+    probe = sub.add_parser("probe", help="measure a running server's tokens/sec vs a baseline (gpu-fit 2.0)")
+    probe.add_argument("--url", help="base URL of the running vLLM server, e.g. http://localhost:8000")
+    probe.set_defaults(_run=run_probe)
+
+    return p
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Back-compat: the bare `gpu-fit MODEL ...` form still works — it routes to `plan`.
+    # Only prepend `plan` when the first token is a model, not a subcommand or a top-level flag.
+    if argv and argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help", "--version"):
+        argv = ["plan", *argv]
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "_run", None):
+        parser.print_help()
+        return 2
+    sub = parser._subparsers._group_actions[0].choices[args.command]  # the subparser, for .error()
+    return args._run(args, sub)
 
 
 if __name__ == "__main__":
