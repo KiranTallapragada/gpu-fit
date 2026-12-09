@@ -89,8 +89,10 @@ def _moe(c: dict) -> tuple:
         return 0, 0, 0.0
     if not topk:  # recognised as MoE, but routing unknown: treat every weight as read (cautious)
         return experts, 0, 0.0
-    hidden, layers = c["hidden_size"], c["num_hidden_layers"]
+    hidden, layers = c.get("hidden_size"), c.get("num_hidden_layers")
     inter = c.get("moe_intermediate_size") or c.get("intermediate_size")
+    if not (hidden and layers and inter):
+        return experts, topk, 0.0  # not enough config to estimate the routed share; read all weights (cautious)
     dense = (c.get("first_k_dense_replace") or 0) + len(c.get("mlp_only_layers") or [])
     moe_layers = layers - dense
     routed = moe_layers * experts * 3 * hidden * inter
@@ -146,7 +148,15 @@ def spec_from_config(name: str, config: dict, weight_bytes: int) -> ModelSpec:
         raise SystemExit(f"{name}: config has no num_hidden_layers; pass a text model config.")
     heads = c.get("num_attention_heads") or c.get("n_head")
     kv_heads = c.get("num_key_value_heads") or heads
-    head_dim = c.get("head_dim") or (c["hidden_size"] // heads)
+    head_dim = c.get("head_dim")
+    if not head_dim:
+        if not (heads and c.get("hidden_size")):
+            raise SystemExit(f"{name}: config has no head_dim and not enough to derive it (needs "
+                             "num_attention_heads and hidden_size); pass a complete text model config.")
+        head_dim = c["hidden_size"] // heads
+    if not kv_heads:
+        raise SystemExit(f"{name}: config has no attention-head counts (num_attention_heads / "
+                         "num_key_value_heads); pass a text model config.")
     notes = []
 
     full, sliding, linear = layers, 0, 0

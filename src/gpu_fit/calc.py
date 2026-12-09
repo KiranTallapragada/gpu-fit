@@ -154,6 +154,7 @@ def estimate(
     sizing: str = "estimate",
     reserve_gib: float = 0.0,
     max_num_batched_tokens: Optional[int] = None,  # None: vLLM's default for this card
+    gpu_name: str = "",  # lets the default batched-token rule apply vLLM's A100 special case
 ) -> Fit:
     if utilization is None:
         utilization = EXTENSIBLE_DEFAULT_UTIL if sizing == "extensible" else VLLM_DEFAULT_UTIL
@@ -194,7 +195,7 @@ def estimate(
 
     if spec.sliding_layers and not (spec.hybrid or spec.mla_dim):
         # vLLM's block allocator: reported tokens = requests at full context x context.
-        batched = max_num_batched_tokens or default_max_num_batched_tokens(gpu_mem_gib)
+        batched = max_num_batched_tokens or default_max_num_batched_tokens(gpu_mem_gib, gpu_name)
         layer_tok = (full_tok or swa_tok) / (spec.full_attn_layers or spec.sliding_layers)
         size, full_groups, swa_groups = sliding_groups(spec.full_attn_layers, spec.sliding_layers)
         blocks = int(usable // (size * BLOCK_TOKENS * layer_tok))

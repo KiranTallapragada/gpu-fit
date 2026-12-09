@@ -83,6 +83,11 @@ class TestModelSpec(unittest.TestCase):
     def test_weight_bytes_by_dtype(self):
         self.assertEqual(weight_bytes_from_counts({"BF16": 10, "F8_E4M3": 100, "F32": 1}), 124)
 
+    def test_incomplete_config_fails_cleanly(self):
+        # No heads, no head_dim, no hidden_size: a clean SystemExit, not a raw KeyError/TypeError.
+        with self.assertRaises(SystemExit):
+            spec_from_config("broken", {"num_hidden_layers": 4}, 0)
+
 
 class TestEstimate(unittest.TestCase):
     def test_budget_arithmetic(self):
@@ -249,6 +254,11 @@ class TestCliValidationAndCommand(unittest.TestCase):
                      ["--util", "0"], ["--util", "1.5"], ["--util", "nan"]):
             code, _, err = self._run("Org/Dense", "--gpu", "H100", *argv)
             self.assertEqual(code, 2, argv)
+
+    def test_zero_context_is_a_usage_error(self):
+        code, _, err = self._run("Org/Dense", "--gpu", "H100", "--context", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("--context", err)
 
     def test_scan_json_has_util_and_reserve_per_gpu(self):
         import json
@@ -498,6 +508,14 @@ class TestSlidingWindowAllocator(unittest.TestCase):
         small = self.fit(GEMMA3, 10000, 1310720, max_num_batched_tokens=2048)
         large = self.fit(GEMMA3, 10000, 1310720, max_num_batched_tokens=8192)
         self.assertLess(large.concurrent, small.concurrent)
+
+    def test_gpu_name_applies_vllms_a100_batched_rule(self):
+        # On an 80 GiB card estimate() defaults to 8192 batched tokens; an A100 name makes it use
+        # vLLM's 2048. More in-flight tokens hold more sliding memory, so concurrency is lower.
+        spec = spec_from_config("gemma3", GEMMA3, 0)
+        generic = estimate(spec, 80, 32768, utilization=1.0, overhead_gib=0, sizing="extensible")
+        a100 = estimate(spec, 80, 32768, utilization=1.0, overhead_gib=0, sizing="extensible", gpu_name="A100-80")
+        self.assertLess(generic.concurrent, a100.concurrent)
 
     def test_short_requests_need_no_window_correction(self):
         # Below the held span every group grows together: (2 + 1 blocks per group) for 20 blocks.

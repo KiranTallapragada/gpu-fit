@@ -12,8 +12,10 @@ from .calc import (EXTENSIBLE_DEFAULT_UTIL, VLLM_DEFAULT_MAX_NUM_SEQS, VLLM_DEFA
                    default_max_num_batched_tokens, estimate, estimate_speed, sizing_for)
 
 DEFAULT_VLLM_VERSION = "0.34"
+from .check import run_check
 from .gpus import GPUS, get_gpu
 from .model import load_model
+from .probe import run_probe
 
 TP_SIZES = (1, 2, 4, 8)
 # vLLM's own CUDA context is already allocated when it checks free memory at startup.
@@ -255,6 +257,8 @@ def add_plan_args(p: argparse.ArgumentParser) -> None:
 
 def run_plan(args, parser: argparse.ArgumentParser) -> int:
     """`gpu-fit plan`: size a model against a GPU (or compare all GPUs). vLLM is not contacted."""
+    if args.context <= 0:
+        parser.error("--context must be greater than 0")
     if args.reserve_gib is None or not math.isfinite(args.reserve_gib) or args.reserve_gib < 0:
         parser.error("--reserve-gib must be a number >= 0")
     if args.util is not None and (not math.isfinite(args.util) or not 0 < args.util <= 1):
@@ -275,21 +279,13 @@ def run_plan(args, parser: argparse.ArgumentParser) -> int:
     return report_scan(spec, args)
 
 
-_ROADMAP_URL = "https://kirantallapragada.com/2026/11/gpu-fit-2-which-layer-is-failing/"
-
-
-def run_check(args, parser: argparse.ArgumentParser) -> int:
-    """`gpu-fit check`: compare a running vLLM server against the plan."""
-    print("gpu-fit check reads a running vLLM server and compares it against the plan, naming the"
-          f" layer where they diverge. Arriving in gpu-fit 2.0 — {_ROADMAP_URL}", file=sys.stderr)
-    return 2
-
-
-def run_probe(args, parser: argparse.ArgumentParser) -> int:
-    """`gpu-fit probe`: measure tokens/sec against a healthy baseline."""
-    print("gpu-fit probe measures a running server's tokens/sec against a healthy baseline and flags"
-          f" a silent slowdown. Arriving in gpu-fit 2.0 — {_ROADMAP_URL}", file=sys.stderr)
-    return 2
+def _add_server_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--url", required=True,
+                   help="base URL of the running vLLM server, e.g. http://localhost:8000")
+    p.add_argument("--model", help="model id (default: the server's first model at /v1/models)")
+    p.add_argument("--api-key", help="bearer token, if the server requires one")
+    p.add_argument("--timeout", type=float, default=15.0, help="per-request timeout in seconds (default 15)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -305,12 +301,24 @@ def build_parser() -> argparse.ArgumentParser:
     add_plan_args(plan)
     plan.set_defaults(_run=run_plan)
 
-    check = sub.add_parser("check", help="compare a running vLLM server with the plan (gpu-fit 2.0)")
-    check.add_argument("--url", help="base URL of the running vLLM server, e.g. http://localhost:8000")
+    check = sub.add_parser("check", help="compare a running vLLM server with the plan (layers 1-6)")
+    _add_server_args(check)
+    check.add_argument("--gpu", help="GPU the server runs on (L40S, H100, …) — needed to build the plan")
+    check.add_argument("--gpu-mem-gib", type=float, help="GPU memory in GiB instead of --gpu")
+    check.add_argument("--tp", type=int, default=1, help="tensor-parallel GPUs the server uses (default 1)")
+    check.add_argument("--context", type=parse_tokens, default=parse_tokens("32k"),
+                       help="context to plan for when the server doesn't report max_model_len (default 32k)")
+    check.add_argument("--vllm-version", default=DEFAULT_VLLM_VERSION,
+                       help=f"vLLM sizing version for the plan (default {DEFAULT_VLLM_VERSION})")
     check.set_defaults(_run=run_check)
 
-    probe = sub.add_parser("probe", help="measure a running server's tokens/sec vs a baseline (gpu-fit 2.0)")
-    probe.add_argument("--url", help="base URL of the running vLLM server, e.g. http://localhost:8000")
+    probe = sub.add_parser("probe", help="measure a running server's tokens/sec vs a baseline (layer 8)")
+    _add_server_args(probe)
+    probe.add_argument("--baseline", type=float,
+                       help="tokens/sec when the GPU was healthy; probe fails below half of it")
+    probe.add_argument("--min-tps", type=float, help="fail below this tokens/sec (overrides --baseline)")
+    probe.add_argument("--max-tokens", type=int, default=128,
+                       help="tokens to generate for the measurement (default 128)")
     probe.set_defaults(_run=run_probe)
 
     return p

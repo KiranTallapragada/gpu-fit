@@ -53,16 +53,23 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(run([])[0], 2)
 
 
-class TestStubs(unittest.TestCase):
-    def test_check(self):
+class TestSubcommandValidation(unittest.TestCase):
+    """check/probe reject bad arguments before any network call (full behaviour: test_check_probe)."""
+
+    def test_check_needs_a_gpu(self):
         code, err = run(["check", "--url", "http://localhost:8000"])
         self.assertEqual(code, 2)
-        self.assertIn("gpu-fit 2.0", err)
+        self.assertIn("needs --gpu", err)
 
-    def test_probe(self):
+    def test_probe_needs_a_url(self):
         code, err = run(["probe"])
         self.assertEqual(code, 2)
-        self.assertIn("gpu-fit 2.0", err)
+        self.assertIn("--url", err)
+
+    def test_probe_rejects_zero_max_tokens(self):
+        code, err = run(["probe", "--url", "http://x", "--max-tokens", "0"])
+        self.assertEqual(code, 2)
+        self.assertIn("--max-tokens", err)
 
 
 if __name__ == "__main__":
