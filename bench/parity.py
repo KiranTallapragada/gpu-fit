@@ -30,9 +30,9 @@ def main() -> int:
                     for kvb in KVS:
                         for seqs in SEQS:
                           for sizing, util in SIZINGS:
-                            f = estimate(spec, mem, ctx, tp, kvb, util, None, seqs, sizing)
+                            f = estimate(spec, mem, ctx, tp, kvb, util, None, seqs, sizing, gpu_name=g["name"])
                             sp = estimate_speed(spec, g["bandwidth_gbs"], ctx, tp, kvb, seqs)
-                            cases.append([m["name"], mem, ctx, tp, kvb, seqs, g["bandwidth_gbs"], sizing, util])
+                            cases.append([m["name"], mem, ctx, tp, kvb, seqs, g["bandwidth_gbs"], sizing, util, g["name"]])
                             expected.append([round(f.kv_pool_gib, 6), f.kv_tokens, f.max_context_one_request,
                                              f.hybrid_slots, f.fits, round(min(f.concurrent, 1e9), 6),
                                              round(sp.single_tok_s, 4), round(sp.total_tok_s, 4)])
@@ -41,8 +41,8 @@ const G = require({json.dumps(sys.argv[2])});
 const data = require({json.dumps(sys.argv[1])});
 const byName = Object.fromEntries(data.models.map(m => [m.name, m]));
 const cases = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const out = cases.map(([n, mem, ctx, tp, kvb, seqs, bw, sizing, util]) => {{
-  const f = G.estimate(byName[n], mem, ctx, {{tp, kvBytes: kvb, util, maxNumSeqs: seqs, sizing}});
+const out = cases.map(([n, mem, ctx, tp, kvb, seqs, bw, sizing, util, gpuName]) => {{
+  const f = G.estimate(byName[n], mem, ctx, {{tp, kvBytes: kvb, util, maxNumSeqs: seqs, sizing, gpuName}});
   const sp = G.estimateSpeed(byName[n], bw, ctx, {{tp, kvBytes: kvb, users: seqs}});
   return [Math.round(f.kvPoolGib * 1e6) / 1e6, f.kvTokens, f.maxContextOneRequest, f.hybridSlots, f.fits,
           Math.round(Math.min(f.concurrent, 1e9) * 1e6) / 1e6,

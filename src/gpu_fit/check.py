@@ -3,11 +3,12 @@ where they diverge (layers 1-6, the memory/sizing layers gpu-fit computes). The 
 arithmetic `gpu-fit plan` prints; `check` reads what the server actually allocated and reports
 each gap as a layered finding, keeping what was observed apart from the likely cause.
 
-Metric names: vLLM's `/metrics` is Prometheus text. The absolute KV block count is read from
-`vllm:cache_config_info` labels when present; otherwise only live usage is available and the
-KV-capacity finding degrades to "unknown" rather than guess. The exact 0.34 metric set, and the
-match tolerance, are confirmed against a real server before release — until then this reads what
-is there and says so.
+Metric names (confirmed against vLLM's documented metrics): the absolute KV block count is a label
+on the `vllm:cache_config_info` info-metric; live usage is `vllm:kv_cache_usage_perc` (the V1
+engine name) or `vllm:gpu_cache_usage_perc` (older) — both handled; queue depth is
+`vllm:num_requests_waiting`. Where a metric is absent the KV finding degrades to "unknown" rather
+than guess. The match tolerance and the final metric set are smoke-confirmed against a live server
+before 2.0.0 is tagged.
 """
 
 import json
