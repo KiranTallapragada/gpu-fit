@@ -168,6 +168,17 @@ class TestCheck(unittest.TestCase):
         self.assertIn(3, [f["layer"] for f in d["findings"]])
         self.assertTrue(all({"observed", "expected", "diagnosis", "evidence"} <= set(f) for f in d["findings"]))
 
+    def test_reads_kv_cache_size_tokens_and_block_size_64(self):
+        # Real vLLM 0.35 exposes kv_cache_size_tokens directly and block_size=64 (not 16).
+        m = [Metric("vllm:cache_config_info",
+                    {"block_size": "64", "num_gpu_blocks": "2984", "kv_cache_size_tokens": "190976"}, 1.0)]
+        fake = FakeClient(models=[ModelInfo("Qwen/Qwen3-8B", 32768)], metrics=m)
+        code, out = _run(run_check, "check", fake, _check_args(json=True))
+        d = json.loads(out)
+        l3 = [f for f in d["findings"] if f["layer"] == 3 and f["confidence"] == "measured"][0]
+        self.assertIn("190,976", l3["observed"])
+        self.assertIn("kv_cache_size_tokens=190976", l3["evidence"])
+
     def test_no_models_is_an_error(self):
         fake = FakeClient(models=[])
         code, out = _run(run_check, "check", fake, _check_args())

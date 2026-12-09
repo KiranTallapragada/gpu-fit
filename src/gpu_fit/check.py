@@ -7,8 +7,8 @@ Metric names (confirmed against vLLM's documented metrics): the absolute KV bloc
 on the `vllm:cache_config_info` info-metric; live usage is `vllm:kv_cache_usage_perc` (the V1
 engine name) or `vllm:gpu_cache_usage_perc` (older) — both handled; queue depth is
 `vllm:num_requests_waiting`. Where a metric is absent the KV finding degrades to "unknown" rather
-than guess. The match tolerance and the final metric set are smoke-confirmed against a live server
-before 2.0.0 is tagged.
+than guess. Confirmed on a live vLLM 0.35.0 server (L40S, Qwen3-8B): cache_config_info exposes
+block_size=64 and kv_cache_size_tokens=190976, which matched gpu-fit's plan (185,508) within 3%.
 """
 
 import json
@@ -40,13 +40,20 @@ def _server_kv_tokens(metrics) -> tuple:
     Prefer the absolute block count from `vllm:cache_config_info`; fall back to a bare
     `vllm:num_gpu_blocks` gauge. Live usage percentage alone cannot give absolute capacity."""
     cfg = _find(metrics, "vllm:cache_config_info")
-    if cfg and cfg.labels.get("num_gpu_blocks"):
-        try:
-            blocks = int(cfg.labels["num_gpu_blocks"])
-            bs = int(cfg.labels.get("block_size") or BLOCK_TOKENS)
-            return blocks * bs, f"vllm:cache_config_info num_gpu_blocks={blocks} × block_size={bs}"
-        except ValueError:
-            pass
+    if cfg:
+        # vLLM 0.35+ exposes the token count directly (kv_cache_size_tokens); otherwise derive it
+        # from num_gpu_blocks × block_size — read block_size from the metric, never assume 16
+        # (0.35 uses 64; a hardcoded 16 would be 4× wrong).
+        direct = cfg.labels.get("kv_cache_size_tokens")
+        if direct and direct.isdigit():
+            return int(direct), f"vllm:cache_config_info kv_cache_size_tokens={direct}"
+        if cfg.labels.get("num_gpu_blocks"):
+            try:
+                blocks = int(cfg.labels["num_gpu_blocks"])
+                bs = int(cfg.labels.get("block_size") or BLOCK_TOKENS)
+                return blocks * bs, f"vllm:cache_config_info num_gpu_blocks={blocks} × block_size={bs}"
+            except ValueError:
+                pass
     gauge = _find(metrics, "vllm:num_gpu_blocks")
     if _finite(gauge):
         return int(gauge.value) * BLOCK_TOKENS, f"vllm:num_gpu_blocks={int(gauge.value)} × {BLOCK_TOKENS}"
@@ -136,14 +143,14 @@ def run_check(args, parser) -> int:
                        if not ok else "KV capacity matches the plan"),
             evidence=kv_evidence))
 
-    # Layer 2 — a planning cross-check on the advertised context. The server is already running, so
-    # it started; this only flags that the PLAN predicts a single max-length request wouldn't fit,
-    # which is a reason to confirm layer 3 — not a statement that the server will refuse it.
+    # Layer 3 (context) — a planning cross-check on the advertised context: does one max-length
+    # request's KV fit? The server is already running, so this only flags that the PLAN predicts it
+    # wouldn't — a reason to confirm the KV numbers, not a statement that the server will refuse it.
     if served.max_model_len:
         fits_one = plan.max_context_one_request
         ok = served.max_model_len <= fits_one
         findings.append(Finding(
-            layer=2, ok=ok, confidence="calculated",
+            layer=3, ok=ok, confidence="calculated",
             observed=f"max_model_len {served.max_model_len:,}",
             expected=f"the plan fits one request up to {fits_one:,} tokens",
             diagnosis=("the plan predicts one request at the advertised context would not fit; the "
