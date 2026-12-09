@@ -11,14 +11,19 @@ from Hugging Face and works out vLLM's memory budget: weights, runtime overhead,
 many requests fit at full context, and the longest single request. Then it prints the
 `vllm serve` command.
 
-**New in 1.3:** sliding-window models (Gemma 3, gpt-oss) follow vLLM's block allocator, and Gemma 3's
-local/global layer pattern is read correctly; Llama 3.1/3.3 and Gemma 3 join the calculator.
-**1.2:** sizes for vLLM 0.34's extensible KV cache by default, calibrated on measured runs
-(`--vllm-version 0.33` keeps the earlier rule). **Coming next: gpu-fit 2, "Plan it. Check it. Prove it."**
-`plan` (today's `gpu-fit MODEL`, renamed), `check` (compare a running vLLM server with the plan) and
-`probe` (tokens per second against a healthy baseline), with each finding labelled by the layer it
-belongs to, in January 2027. [Announcement](https://kirantallapragada.com/2026/11/gpu-fit-2-which-layer-is-failing/) ·
-open an issue with the failure you most want `check` to catch.
+**New in 2.0 — "Plan it. Check it. Prove it."** Three subcommands, each finding labelled with the
+layer it belongs to (the [nine-layer map](https://kirantallapragada.com/2026/11/self-hosted-ai-layer-by-layer/)):
+
+- `gpu-fit plan MODEL …` — the sizing above (today's `gpu-fit MODEL`, still works as an alias).
+- `gpu-fit check --url URL --gpu L40S` — compare a **running** vLLM server against the plan and name
+  the layer where they diverge. It reads what the server actually allocated (KV tokens, max context),
+  and keeps what it *observed* apart from the likely cause, with the evidence. Verified on a live
+  L40S: the plan matched vLLM 0.35's KV cache within 3%.
+- `gpu-fit probe --url URL --baseline N` — one fixed completion, tokens/sec against a healthy
+  baseline; a sharp drop is the layer-8 "silent CPU fallback" signal.
+
+**Earlier:** 1.3 sizes sliding-window models (Gemma 3, gpt-oss) by vLLM's block allocator; 1.2 sizes
+vLLM 0.34's extensible KV cache by default (`--vllm-version 0.33` keeps the earlier rule).
 
 **Sharing the GPU with something else?** `--reserve-gib` shows what still fits beside the other
 processes, and on vLLM 0.33 and earlier the `--gpu-memory-utilization` that leaves them room

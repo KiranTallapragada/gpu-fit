@@ -45,8 +45,11 @@ def _server_kv_tokens(metrics) -> tuple:
         # from num_gpu_blocks × block_size — read block_size from the metric, never assume 16
         # (0.35 uses 64; a hardcoded 16 would be 4× wrong).
         direct = cfg.labels.get("kv_cache_size_tokens")
-        if direct and direct.isdigit():
-            return int(direct), f"vllm:cache_config_info kv_cache_size_tokens={direct}"
+        if direct:
+            try:
+                return int(direct), f"vllm:cache_config_info kv_cache_size_tokens={int(direct)}"
+            except ValueError:
+                pass  # not a plain integer (e.g. unicode-digit junk) — fall through to the block count
         if cfg.labels.get("num_gpu_blocks"):
             try:
                 blocks = int(cfg.labels["num_gpu_blocks"])
